@@ -306,11 +306,24 @@ class HingeTest(_Folder):
         self.assertIn("elbow", report["error"])
 
     def test_a_part_moved_after_it_was_connected_is_refused_by_name(self) -> None:
-        # Connected after the compound holding the arm was made: the arm is not where the joint
-        # put it, a pair AP242 has no value for. The document is refused, not written.
-        report = self.hinge(connect="pass", after=CONNECT, ok=False)
+        # Moved after the joint put it, and after the compound holding it was made: the arm is
+        # not where the joint put it, a pair AP242 has no value for. The document is refused,
+        # not written.
+        report = self.hinge(after='arm.location = bd.Location((0, 0, 50))', ok=False)
         self.assertIn("joint 'elbow' cannot be kept: hinge/arm is not where it can put it", report["error"])
         self.assertFalse((self.folder / "XBF/hinge.xbf").exists())
+
+    def test_a_part_connected_after_its_compound_was_made_is_kept_where_the_joint_put_it(self) -> None:
+        # MoP fork: build123d does not make the compound again when ``connect_to`` moves a
+        # child; the document places the child where it stands, so the joint holds.
+        def placed() -> dict:
+            loaded = document.Loaded(self.folder / "XBF/hinge.xbf")
+            return {"/".join(i.path): [round(v, 9) for v in i.matrix] for i in loaded.instances}
+
+        self.hinge()
+        before = placed()
+        self.hinge(connect="pass", after=CONNECT)
+        self.assertEqual(placed(), before)
 
     def test_a_snapshot_draws_a_pose_and_refuses_a_bad_one_before_it_renders(self) -> None:
         from cadgen.engine.render import context

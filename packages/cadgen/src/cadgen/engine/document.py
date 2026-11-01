@@ -10,7 +10,9 @@ placement of a shape shares it, or once named the same geometry key named alike
 (``merge``) -- so a part used ten times is one prototype with ten components above it. The result's tree (build123d's
 compound children) gives names and colours; its geometry and placements are read
 from the TopoDS compounds themselves, child by child, so a placed copy of an
-assembly is placed as the kernel holds it. A part with a face that has no surface -- a
+assembly is placed as the kernel holds it -- except where a child's own shape is the
+held one's geometry placed elsewhere: a child moved after its compound was made
+(``connect_to``) stands where it was moved. A part with a face that has no surface -- a
 mesh's triangles alone, as build123d's ``import_stl`` makes -- is refused by its
 occurrence's path before anything is made of it (``mesh_faces``): a document holds B-rep,
 and the kernel's face modifier (``direct``) crashes the process on such a face.
@@ -304,6 +306,16 @@ def collect(result: Any, name: str, harvested: Callable[[tuple], "Harvest | None
             own = path.rpartition("/")[2]
             for at, (child, child_topods) in enumerate(zip(children, held), 1):
                 child_label = child.__dict__.get("label") or ""
+                # build123d makes a compound's shape once, from its children as they stood: a
+                # child moved after (``connect_to``, ``location``) is held where it stood. Where
+                # the child's own shape is the held one's geometry placed elsewhere, it is placed
+                # where it stands now; a copy's children are other geometry, and the held one
+                # places them, as it places every child that did not move.
+                live = child.__dict__.get("_wrapped")
+                if (live is not None and live.IsPartner(child_topods)
+                        and (live.Orientation() != child_topods.Orientation()
+                             or _location_key(live.Location()) != _location_key(child_topods.Location()))):
+                    child_topods = live
                 prototype, signature, child_color = visit(child, child_topods.Located(_identity()), color, material,
                                                           path + "/" + (child_label or f"{own}.{at}"))
                 components.append((prototype, child_topods.Location(), child_label, child_color))
