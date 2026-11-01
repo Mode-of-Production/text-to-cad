@@ -2,7 +2,9 @@
 ``location`` -- is collected where it stands now. build123d makes a compound's OCCT shape once,
 from its children as they stood, and does not make it again when a child moves; the document
 places each component at its child's own placement, so the moved child is not left where it
-stood. Shapes here are generic boxes."""
+stood. A copy of such a compound -- ``moved``, ``copy.copy`` or ``copy.deepcopy`` and then placed
+-- holds the same stale shape, and its children stand where the copied children stood: each copy's
+moved child is collected where its own child stands. Shapes here are generic boxes."""
 
 from __future__ import annotations
 
@@ -92,17 +94,73 @@ class PlacementAfterCompoundTest(unittest.TestCase):
     def test_a_child_moved_by_location_after_its_compound_is_collected_where_it_stands(self):
         self.check(by_location, (-1.0, -0.5, -1.0), (1.0, 21.0, 1.0))
 
-    def test_a_copy_of_an_assembly_shares_its_part_prototypes(self):
+    def test_copies_of_a_part_share_its_prototype(self):
+        """``copy.copy`` of a part shares its TShape: one prototype placed twice. (A copy of a
+        compound is other: build123d copies the compound's children with it, each its own
+        TShape, so the copy's parts are prototypes of their own.)"""
         import copy
 
         import build123d as bd
 
         a = bd.Box(1, 1, 1)
         a.label = "a"
-        inner = bd.Compound(children=[a], label="inner")
-        twice = bd.Compound(children=[inner, copy.copy(inner).locate(bd.Location((5, 0, 0)))], label="twice")
+        twice = bd.Compound(children=[copy.copy(a), copy.copy(a).locate(bd.Location((5, 0, 0)))], label="twice")
         tree = document.collect(twice, "twice")
         self.assertEqual(len(tree.parts), 1)
+
+
+def stale(levels=1):
+    """``top`` holding boxes ``a`` and ``b`` (wrapped in ``levels - 1`` more compounds), all made
+    before ``b`` is placed at X=10."""
+    import build123d as bd
+
+    a = bd.Box(1, 1, 1)
+    a.label = "a"
+    b = bd.Box(2, 2, 2)
+    b.label = "b"
+    top = bd.Compound(children=[a, b], label="inner")
+    for level in range(1, levels):
+        top = bd.Compound(children=[top], label=f"level{level}")
+    b.location = bd.Location((10, 0, 0))
+    return top
+
+
+def placed_b(root):
+    """Where each ``b`` of ``root`` stands in the saved document, sorted."""
+    tree = document.collect(root, "root")
+    loaded = document.Loaded(Path("placed.xbf"), document.to_xcaf(tree))
+    return sorted(tuple(round(v, 9) for v in i.matrix[12:15]) for i in loaded.instances if i.path[-1] == "b")
+
+
+class CopiedAfterMoveTest(unittest.TestCase):
+    """A compound whose child moved after it was made, copied and placed at Y=50: both the
+    compound and its copy hold ``b`` where it stands now (X=10)."""
+
+    def twice(self, copy_of, levels=1):
+        import build123d as bd
+
+        top = stale(levels)
+        root = bd.Compound(children=[top, copy_of(top, bd.Location((0, 50, 0)))], label="root")
+        self.assertEqual(placed_b(root), [(10.0, 0.0, 0.0), (10.0, 50.0, 0.0)])
+
+    def test_a_moved_copy_holds_the_moved_child_where_it_stands(self):
+        self.twice(lambda top, at: top.moved(at))
+
+    def test_a_shallow_copy_located_holds_the_moved_child_where_it_stands(self):
+        import copy
+
+        self.twice(lambda top, at: copy.copy(top).locate(at))
+
+    def test_a_deep_copy_located_holds_the_moved_child_where_it_stands(self):
+        import copy
+
+        self.twice(lambda top, at: copy.deepcopy(top).locate(at))
+
+    def test_a_grandchild_moved_after_three_levels_were_made_stands_where_it_was_moved(self):
+        self.assertEqual(placed_b(stale(levels=3)), [(10.0, 0.0, 0.0)])
+
+    def test_a_copy_of_three_levels_holds_the_moved_grandchild_where_it_stands(self):
+        self.twice(lambda top, at: top.moved(at), levels=3)
 
 
 if __name__ == "__main__":
