@@ -1345,6 +1345,11 @@ class ToolArgumentsTest(unittest.TestCase):
             server = self.served(catalog)
             for tool in server.handle("tools/list", {}, None)["tools"]:
                 name, schema = tool["name"], tool["inputSchema"]
+                # MoP fork (P6): every tool publishes one flat object inputSchema. Claude Code and the Messages API
+                # drop a tool whose input schema has a top-level anyOf/oneOf/allOf.
+                for union in ("anyOf", "oneOf", "allOf"):
+                    self.assertNotIn(union, schema, name)
+                self.assertEqual(schema["type"], "object", name)
                 if name in _AGENT_TOOLS:
                     base = {need: self.sample(need, schema["properties"][need]) for need in schema.get("required", [])}
                     for key, property_schema in schema["properties"].items():
