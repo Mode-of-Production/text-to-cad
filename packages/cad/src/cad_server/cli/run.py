@@ -509,6 +509,10 @@ def main(argv: list[str] | None = None) -> int:
     if args[:1] in (["-h"], ["--help"]):
         sys.stdout.write(USAGE + "\n" + description() + "\n")
         return 0
+    if args[:1] == ["--json"]:
+        # MoP fork (P2): each model's report as one JSON line, for a pool that reads it (``model.Model``).
+        args = args[1:]
+        os.environ["CAD_REPORT_JSON"] = "1"
     from cad_server._internal import base, extras
 
     def said(line: str) -> None:
