@@ -116,6 +116,8 @@ class Part:
     frames: dict[str, tuple[float, ...]] = field(default_factory=dict)
     # And the rest of it, as JSON holds it (``DECLARED``): its body, its joints' drives, its masses.
     declared: dict[str, Any] = field(default_factory=dict)
+    # The part's own attributes (``shape.attributes``), sorted (key, value) pairs (``_attributes``).
+    attributes: tuple = ()
 
 
 # The base colour of a part with a material and no colour: the exports' default grey.
@@ -196,6 +198,21 @@ def _rgba(color: Any) -> tuple | None:
     from cad.engine.colors import linear
 
     return tuple(linear(color, "a shape's color"))
+
+
+def _attributes(value: Any, path: str) -> tuple:
+    """A part's own attributes as the document holds them: ``shape.attributes``, a dict of
+    text keys to text, integer or real values, as sorted (key, value) pairs; written as
+    ``TDataStd_NamedData`` on the part's label and read back as ``Prototype.attributes``.
+    The engine gives them no meaning. (MoP fork.)"""
+    if not value:
+        return ()
+    if not isinstance(value, dict):
+        raise ValueError(f"{path}: attributes is a dict of str to str, int or float, not {type(value).__name__}")
+    for key, item in value.items():
+        if not isinstance(key, str) or not key or isinstance(item, bool) or not isinstance(item, (str, int, float)):
+            raise ValueError(f"{path}: attribute {key!r} is a non-empty str key with a str, int or float value")
+    return tuple(sorted(value.items()))
 
 
 def _material(value: Any) -> Any:
@@ -311,6 +328,7 @@ def collect(result: Any, name: str, harvested: Callable[[tuple], "Harvest | None
                                                  (state.get(declarations.DRIVES) or {}).items()}}
         children = state.get("_NodeMixin__children") or ()
         label = state.get("label") or ""
+        attributes = _attributes(state.get("attributes"), path)
         held = _children(topods) if children and int(topods.ShapeType()) == int(TopAbs_COMPOUND) else []
         if children and len(held) == len(children):
             components = []
@@ -351,14 +369,15 @@ def collect(result: Any, name: str, harvested: Callable[[tuple], "Harvest | None
         declared = _declared(state, path, masses, nodes, drives)
         signature = ("part", topods.TShape(), int(topods.Orientation()), painted, material_key(material),
                      tuple((o, material_key(m)) for o, m in sorted(face_materials.items())),
-                     declarations_key(frames, declared))
+                     declarations_key(frames, declared), attributes)
         found = prototypes.get(signature)
         if found is None:
             meshes = mesh_faces(topods)
             if meshes:
                 raise ValueError(_mesh_refused(path, meshes))
             found = Part(topods, label or f"part{len(parts) + 1}", color, dict(painted), origin=obj,
-                         material=material, face_materials=face_materials, frames=frames, declared=declared)
+                         material=material, face_materials=face_materials, frames=frames, declared=declared,
+                         attributes=attributes)
             prototypes[signature] = found
             order.append(found)
             parts.append(found)
@@ -400,8 +419,8 @@ def merge(tree: Tree) -> None:
     it goes, each call its own kernel construction and so its own TShape -- made one
     prototype, placed wherever either was: parts of one geometry key (``geometry_key``,
     their bytes as the document writes them), whose elements are named alike and which
-    hold the same colour, paints and materials. Parts named, coloured, painted or given
-    materials apart stay apart. Once the parts are named and keyed (``build``); the first
+    hold the same colour, paints, materials and attributes (MoP fork). Parts named, coloured, painted,
+    given materials or given attributes apart stay apart. Once the parts are named and keyed (``build``); the first
     in the tree's order stands for the others, its name the prototype's, each placement's
     own name and colour on its component."""
     first: dict[tuple, Part] = {}
@@ -411,7 +430,8 @@ def merge(tree: Tree) -> None:
         signature = (part.key, *(tuple(names.get(kind) or ()) for kind in ("faces", "edges", "vertices")),
                      part.color, tuple(sorted(part.face_colors.items())), material_key(part.material),
                      tuple((o, material_key(m)) for o, m in sorted(part.face_materials.items())),
-                     declarations_key(part.frames, part.declared))
+                     declarations_key(part.frames, part.declared),
+                     part.attributes)  # MoP fork (P1): attributes apart stay apart
         found = first.setdefault(signature, part)
         if found is not part:
             replaced[id(part)] = found
@@ -572,6 +592,29 @@ def _write_extra(label: Any, material: Any) -> None:
                                             TCollection_ExtendedString(material_key(material), True))
 
 
+def _write_attributes(label: Any, attributes: tuple) -> None:
+    """A part's attributes (``_attributes``) as ``TDataStd_NamedData`` on its label: one string,
+    ``attributes``, holding them as JSON in key order, as the material label holds ``bd_materials``
+    (OCP lists a NamedData's values but not its keys, so typed entries could not be read back)."""
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDataStd import TDataStd_NamedData
+
+    TDataStd_NamedData.Set_s(label).SetString(TCollection_ExtendedString("attributes"),
+                                            TCollection_ExtendedString(json.dumps(dict(attributes)), True))
+
+
+def _label_attributes(label: Any) -> dict[str, Any]:
+    """The attributes a part's label holds (``_write_attributes``), by key; none, empty."""
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDataStd import TDataStd_NamedData
+
+    data = TDataStd_NamedData()
+    key = TCollection_ExtendedString("attributes")
+    if _find(label, data, TDataStd_NamedData.GetID_s()) and data.HasString(key):
+        return json.loads(data.GetString(key).ToExtString())
+    return {}
+
+
 def _read_extra(label: Any) -> Any:
     from OCP.TCollection import TCollection_ExtendedString
     from OCP.TDataStd import TDataStd_NamedData
@@ -691,7 +734,7 @@ def _records(tree: Tree) -> list[_Record]:
             base = prototype.color or DEFAULT_COLOR
             found.append(_Record(
                 ("part", apart, prototype.name, prototype.color, material, painted, given, prototype.key,
-                 declarations_key(prototype.frames, prototype.declared)),
+                 declarations_key(prototype.frames, prototype.declared), prototype.attributes),
                 shape=prototype.shape, names=prototype.names,
                 colours=((prototype.color,) if prototype.color is not None else ())
                 + tuple(rgba for _, rgba in painted),
@@ -842,6 +885,8 @@ class _Converter:
         declared = declarations_key(prototype.frames, prototype.declared)
         if declared is not None:
             TDataStd_AsciiString.Set_s(label, self.declarations_guid, TCollection_AsciiString(declared))
+        if prototype.attributes:
+            _write_attributes(label, prototype.attributes)
         faces = IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher()
         TopExp.MapShapes_s(shape, TopAbs_FACE, faces)
         face_names = (prototype.names or {}).get("faces") or []
@@ -1398,6 +1443,7 @@ class Prototype:
     vertex_names: dict[int, str] = field(default_factory=dict)
     frames: dict[str, tuple[float, ...]] = field(default_factory=dict)  # what it declares (``declarations``)
     declared: dict[str, Any] = field(default_factory=dict)  # and the rest of it (``DECLARED``)
+    attributes: dict[str, Any] = field(default_factory=dict)  # the part's own (``_label_attributes``)
 
 
 @dataclass
@@ -1573,6 +1619,7 @@ class Loaded:
                 "faceMaterials": {str(k): material_json(v) for k, v in sorted(p.face_materials.items())},
                 "frames": {name: list(values) for name, values in sorted(p.frames.items())},
                 **p.declared,
+                **({"attributes": dict(p.attributes)} if p.attributes else {}),
             }) for p in self.prototypes],
             "instances": [{"prototype": i.prototype, "path": "/".join(i.path), "matrix": i.matrix, "color": i.color}
                           for i in self.instances],
@@ -1664,7 +1711,8 @@ def tree_structure(tree: Tree, path: Path) -> dict[str, Any]:
                 "material": material_json(material),
                 "faceMaterials": {str(k): material_json(v) for k, v in sorted(face_materials.items())},
                 "frames": {name: list(values) for name, values in sorted(part.frames.items())},
-                **part.declared})
+                **part.declared,
+                **({"attributes": dict(part.attributes)} if part.attributes else {})})
 
     paths: list[tuple[int, ...]] = []
 
@@ -2405,7 +2453,8 @@ def _prototype(index: int, label: Any, shape: Any, entry: str, loaded: Loaded) -
     frames, declared = declarations_from(_label_text(label, DECLARATIONS_GUID))
     return Prototype(index, local, name or f"part{index + 1}", part_color, found_key,
                      face_names, edge_names, face_colors, entry, part_material, face_materials,
-                     vertex_names=vertex_names, frames=frames, declared=declared)
+                     vertex_names=vertex_names, frames=frames, declared=declared,
+                     attributes=_label_attributes(label))
 
 
 

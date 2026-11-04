@@ -77,7 +77,8 @@ def tree_of(view: Any) -> Any:
                                 for ordinal, given in (prototype.get("faceMaterials") or {}).items() if given},
                 frames={name: tuple(float(value) for value in values)
                         for name, values in (prototype.get("frames") or {}).items()},
-                declared={key: prototype[key] for key in document.DECLARED if key in prototype})
+                declared={key: prototype[key] for key in document.DECLARED if key in prototype},
+                attributes=tuple(sorted((prototype.get("attributes") or {}).items())))  # MoP fork (P1)
             order.append(found)
         return found
 
