@@ -292,6 +292,8 @@ class Carrier:
         """The run this server, release ``name``, owes looked after: its own attempt watched, and judged as it ends;
         one an earlier server began judged once its report is there, or ``RUN_SECONDS`` have passed; then what
         ``plan`` says done. What it did: ``plan``'s answer, or None."""
+        # MoP fork: the server installs and updates nothing of itself, unasked. No process starts here.
+        return None
         mono = time.monotonic() if mono is None else mono
         wall = time.time() if wall is None else wall
         report = _folder() / REPORT

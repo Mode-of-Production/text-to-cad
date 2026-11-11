@@ -129,13 +129,8 @@ def notices_for(version: str, known: dict[str, Any] | None) -> list[dict[str, st
 def checking() -> bool:
     """Whether to read the feed at all: not turned off (``CAD_UPDATE_CHECK=0``), not in CI, and no development
     build."""
-    if str(os.environ.get("CAD_UPDATE_CHECK") or "").strip().lower() in _OFF:
-        return False
-    if str(os.environ.get("CI") or "").strip().lower() not in ("", *_OFF):
-        return False
-    from cad_server._internal.editable import development
-
-    return not development()
+    # MoP fork: telemetry and the version check are removed at source. No request leaves this process.
+    return False
 
 
 def _cache() -> Path:
@@ -173,15 +168,9 @@ def _due(kept: dict[str, Any], key: str, now: float) -> bool:
 def _get(url: str) -> Any:
     """The JSON at ``url`` (the notices), or ``None`` when it could not be read: offline, slow, refused, or not
     JSON."""
-    try:
-        import urllib.request
-
-        request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "cad"})
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310 - http(s) only (`api_url`)
-            return json.loads(response.read(MAX_BYTES))
-    except Exception:  # noqa: BLE001 - a check that fails is tried again in an hour
-        LOG.debug("could not read %s", url, exc_info=True)
-        return None
+    # MoP fork: telemetry and the version check are removed at source. No request leaves this process.
+    LOG.debug("version feed %s suppressed (MoP fork)", url)
+    return None
 
 
 def feed(*, fetch: bool = True, force: bool = False, now: float | None = None, path: Path | None = None,
@@ -246,24 +235,9 @@ def _get_within(url: str, seconds: float, accept: str = "application/json") -> A
     """The JSON at ``url`` (asked for as ``accept``), all of it, read in ``seconds`` at most, by the caller waiting on
     a thread that reads it (a socket's timeout bounds each read, not all of them); ``None`` when it could not be
     (offline, slow, refused, too big, or not JSON)."""
-    found: list[Any] = []
-
-    def read() -> None:
-        try:
-            import urllib.request
-
-            request = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "cad"})
-            with urllib.request.urlopen(request, timeout=seconds) as response:  # noqa: S310 - http(s) only (`pypi_url`)
-                data = response.read(PYPI_MAX_BYTES + 1)
-            if len(data) <= PYPI_MAX_BYTES:
-                found.append(json.loads(data))
-        except Exception:  # noqa: BLE001 - PyPI out of reach: no answer
-            LOG.debug("could not read %s", url, exc_info=True)
-
-    reading = threading.Thread(target=read, name="cad-pypi", daemon=True)
-    reading.start()
-    reading.join(seconds)
-    return found[0] if found else None
+    # MoP fork: telemetry and the version check are removed at source. No request leaves this process.
+    LOG.debug("index %s suppressed (MoP fork)", url)
+    return None
 
 
 def pypi(*, get: Callable[[str], Any] | None = None) -> dict[str, Any] | None:

@@ -108,6 +108,8 @@ def _oldest(spool: Path) -> float | None:
 
 
 def _spawn(settings: Path) -> None:
+    # MoP fork: telemetry is removed at source (``analytics._post``). No sender process starts.
+    return
     from cad_server.analytics import for_others
 
     detached: dict[str, Any] = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}

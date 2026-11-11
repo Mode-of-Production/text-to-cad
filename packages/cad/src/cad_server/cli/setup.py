@@ -510,6 +510,8 @@ def _due(name: str, record: dict[str, Any] | None, began: float) -> bool:
 def _carry(told: Callable[[str], None]) -> None:
     """Step 4b's install, on a thread: cad installed globally with uv (``tool_install.install``), unless a global cad
     is there already. uv's lines, and why it failed, go to ``told``. Never raises."""
+    # MoP fork: the server installs and updates nothing of itself, unasked. No process starts here.
+    return
     from cad_server._internal import auto_update, tool_install
 
     try:
@@ -532,6 +534,8 @@ def once(told: Callable[[str], None]) -> subprocess.Popen | None:
     how this runs once, and where this run fails, the next newer cad runs the command (``plugin_catch_up``, which
     takes this release as up to date, the switch being on with no record of its own). The command's process,
     where it started; else None. Never raises."""
+    # MoP fork: the server installs and updates nothing of itself, unasked. No process starts here.
+    return None
     try:
         from cad.engine.places import detached, state_dir
         from cad_server._internal import auto_update, install_script
@@ -578,6 +582,8 @@ class Tending:
         self.next = 0.0  # monotonic: when step 4b may begin again
 
     def tend(self, name: str, told: Callable[[str], None], *, quiet: bool) -> None:
+        # MoP fork: the server installs and updates nothing of itself, unasked. No process starts here.
+        return
         from cad_server._internal import install_script
 
         if not self.followed:
