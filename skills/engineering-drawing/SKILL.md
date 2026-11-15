@@ -1,6 +1,6 @@
 ---
 name: engineering-drawing
-description: Makes an engineering drawing of a part as a PDF, projected from its 3D geometry so the drawing follows the model, with dimensioned orthographic views, hole callouts, notes and a title block. Use when the person asks for a drawing, a dimensioned sheet, shop or manufacturing drawings, a blueprint, or "2D views of this part". Not for DXF cut layouts or flat patterns, which the cad skill makes.
+description: Makes an engineering drawing of a part as a PDF or DXF, projected from its 3D geometry so the drawing follows the model, with dimensioned orthographic views, hole callouts, notes and a title block. Use when the person asks for a drawing, a dimensioned sheet, shop or manufacturing drawings, a blueprint, or "2D views of this part". Not for DXF cut layouts or flat patterns, which the cad skill makes.
 license: MIT
 metadata:
   repository: earthtojake/text-to-cad
@@ -13,8 +13,9 @@ part's geometry, places dimensions between points on that geometry, finds centre
 result out on an ISO sheet with a frame and a title block. Change the model and rerun the drawing
 script, and the views, hidden lines and measured values follow.
 
-The output is one PDF, written by a Python script: there is no command and no DXF. A cut layout or a
-flat pattern is a toolpath, not a document: that is the cad skill's.
+The output is one PDF (a page per sheet) or one DXF (one `Sheet`, its ezdxf document saved with
+`saveas`), written by a Python script: `out=` names which, and a relative `out=` resolves against the
+script's folder. There is no command. A cut layout or a flat pattern is a toolpath, not a document: that is the cad skill's.
 
 ## Start with the task
 
@@ -22,7 +23,7 @@ flat pattern is a toolpath, not a document: that is the cad skill's.
 | --- | --- | --- |
 | Draw a part | `<name>_drawing.py` beside the model, from the script under [Workflow](#workflow) | [The calls](references/sheet-api.md) |
 | Place views, dimensions, hole callouts, notes | `Sheet` and `View` | [Sheet API](references/sheet-api.md) |
-| Check the drawing | What the run prints, then the PDF itself | [Check each change](#check-each-change) |
+| Check the drawing | What the run prints, then the PDF itself, or for a `.dxf` the PNG of `cad dxf snapshot` | [Check each change](#check-each-change) |
 
 ## Setup
 
@@ -42,7 +43,7 @@ from cad.eng_drawing import Sheet, eng_drawing
 from enclosure import HOLES, L, H, W, enclosure   # the part and its facts come from the model
 
 
-@eng_drawing(out="../PDF/enclosure_drawing.pdf")
+@eng_drawing(out="../PDF/enclosure_drawing.pdf")  # or a ".dxf" (one Sheet); relative to this script
 def enclosure_drawing():
     part = enclosure().shape
     sheet = Sheet("A3", title="ENCLOSURE", part_number="ENC-001", material="ABS",
@@ -88,7 +89,7 @@ The run prints the PDF it wrote and anything it noticed while drawing. Read thos
   dimension against the label of the view above. Pass a larger `three_views(gap=...)` or place one
   with `offset=`.
 
-Then open the PDF. The sheet keeps callouts clear of the views and reports annotation over
+Then open the PDF, or for a `.dxf` drawing run `cad dxf snapshot <dxf> <png>` and read the PNG. The sheet keeps callouts clear of the views and reports annotation over
 annotation, but it does not check annotation against line work: confirm no dimension text sits on a
 view, hidden lines appear where features are behind faces, every hole has a centre mark, and no
 leader crosses the part. A dimension of a few millimetres puts its value on its own extension line:
@@ -97,8 +98,9 @@ dimension the larger feature instead.
 The script raises instead of writing a wrong or partial document: views that run off the frame (the
 error names a scale that fits, or says that none does), an argument outside the vocabulary (an
 unknown view, sheet size or projection; a hole both `thru` and given a depth; `notes=` given a bare
-string instead of a list; a note wider than the sheet's note column), or a missing renderer. A failed
-run leaves any earlier PDF untouched.
+string instead of a list; a note wider than the sheet's note column), a missing renderer where `out=`
+names a `.pdf`, or a `.dxf` `out=` given anything but one `Sheet`. A failed run leaves any earlier
+PDF untouched.
 
 ## What the drawing holds, and what it does not
 

@@ -3,11 +3,13 @@
 Read this for the calls a drawing script makes and what each argument does: `@eng_drawing`, `Sheet`
 and `View`. A whole script is SKILL.md's [Workflow](../SKILL.md#workflow).
 
-## `@eng_drawing(out="<path>.pdf")`
+## `@eng_drawing(out="<path>.pdf" | "<path>.dxf")`
 
-The function returns a `Sheet` or a list of them. Calling it writes one PDF at `out`, a page per
-sheet, and returns `[path]`. `out` is required and must name a `.pdf`, both checked when the script
-is imported; a relative path resolves against the script.
+The function returns a `Sheet` or a list of them. For a `.pdf` `out`, calling it writes one PDF, a page per
+sheet, and returns `[path]`. For a `.dxf` `out`, it takes a single `Sheet` (more than one raises
+`ValueError`), validates and saves that sheet's ezdxf document (`saveas`), and returns `[path]`.
+`out` is required and must name a `.pdf` or `.dxf`, both checked when the script is imported; a
+relative path resolves against the script's folder, not the working directory.
 
 ## `Sheet(size="A3", scale=1.0, title="UNTITLED", part_number="", material="", revision="A", author="", units="mm", projection="THIRD ANGLE", notes=(), ink="mono", text_height=3.5, general_tolerance="", revisions=())`
 
