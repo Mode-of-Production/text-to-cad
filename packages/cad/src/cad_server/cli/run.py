@@ -546,6 +546,10 @@ def main(argv: list[str] | None = None) -> int:
         prepared = prepare(plan, installation.release, PYTHON)
         spec = prepared.spec
         assert isinstance(spec, extras.Spec)
+        if os.environ.get("CAD_RUN_PKGS_DIR"):  # MoP fork (061 UV47)
+            from cad_server import mop_pkgs
+
+            prepared, spec = mop_pkgs.settle(installation, prepared, spec, told=said)
         env = extras.ensure(installation, spec, told=said, engine=True)
         # Its Python's version as the environment's marker says it (this process's own, where its own environment
         # is the base), checked against the script's ``requires-python`` and the line an integration is built for.
