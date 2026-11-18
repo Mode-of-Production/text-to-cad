@@ -38,14 +38,20 @@ REFUSED = {
     "empty-pkg": (451, b""),
     "multi-pkg": (403, b"\n  first reason  \nsecond line\nthird\n"),
 }
+# Index pages whose answer does not read: no status line, a refusal whose body breaks off.
+UNREADABLE = {
+    "garbage-pkg": b"garbage\r\n\r\n",
+    "broken-pkg": b"HTTP/1.1 451 Unavailable\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nbroken",
+}
 # Uv's settings of the caller's environment that would point it at another index.
 UV_INDEX_VARIABLES = ("UV_OFFLINE", "UV_INDEX", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_FIND_LINKS",
                       "UV_NO_INDEX", "UV_EXCLUDE_NEWER", "PIP_INDEX_URL")
 
 
-def _wheel(folder: Path, name: str, version: str, requires: tuple[str, ...] = ()) -> Path:
+def _wheel(folder: Path, name: str, version: str, requires: tuple[str, ...] = (), extras: tuple[str, ...] = ()) -> Path:
     dist = f"{name}-{version}.dist-info"
     metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+    metadata += "".join(f"Provides-Extra: {item}\n" for item in extras)
     metadata += "".join(f"Requires-Dist: {item}\n" for item in requires)
     files = {
         f"{name}/__init__.py": f'MARKER = "{name}-ok"\n'.encode(),
@@ -94,6 +100,12 @@ def _index(wheels: dict[str, Path]) -> ThreadingHTTPServer:
             return 404, "text/plain", b"not found\n"
 
         def _send(self, body: bool) -> None:
+            self.server.seen.append(self.headers.get("Authorization"))
+            raw = UNREADABLE.get(self.path.strip("/").rsplit("/", 1)[-1])
+            if raw is not None:
+                self.wfile.write(raw)
+                self.close_connection = True
+                return
             status, kind, data = self._answer()
             self.send_response(status)
             self.send_header("Content-Type", kind)
@@ -108,7 +120,9 @@ def _index(wheels: dict[str, Path]) -> ThreadingHTTPServer:
         def do_HEAD(self) -> None:  # noqa: N802
             self._send(False)
 
-    return ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.seen = []
+    return server
 
 
 class _ForbiddenMopPkgs:
@@ -142,6 +156,8 @@ class MopPkgsTest(unittest.TestCase):
             "tinypkg": _wheel(wheels_dir, "tinypkg", "1.0"),
             "needsbase": _wheel(wheels_dir, "needsbase", "1.0", (BASE_DIST,)),
             BASE_DIST: _wheel(wheels_dir, BASE_DIST, "99.0"),
+            "extrapkg": _wheel(wheels_dir, "extrapkg", "1.0", ('tinypkg2; extra == "x"',), ("x",)),
+            "tinypkg2": _wheel(wheels_dir, "tinypkg2", "1.0"),
         }
         cls.index = _index(cls.wheels)
         threading.Thread(target=cls.index.serve_forever, daemon=True).start()
@@ -169,7 +185,8 @@ class MopPkgsTest(unittest.TestCase):
         return engine_daemon.run([sys.executable, "-m", "cad_server.cli", "run", *args], cwd=cwd, env=env)
 
     def _script(self, work: Path, name: str, dependency: str, body: str = 'print("unreachable")') -> str:
-        (work / name).write_text(f'# /// script\n# dependencies = ["{dependency}"]\n# ///\n{body}\n', encoding="utf-8")
+        dependencies = ", ".join(json.dumps(item) for item in dependency.split("|"))
+        (work / name).write_text(f'# /// script\n# dependencies = [{dependencies}]\n# ///\n{body}\n', encoding="utf-8")
         return name
 
     def _one_line(self, done) -> str:
@@ -182,27 +199,13 @@ class MopPkgsTest(unittest.TestCase):
     def test_a_pkgs_dir_runs_script_and_creates_no_env_folder(self) -> None:
         work, cache = self._case_dirs("a")
         pkgs = work / "pkgs"
-        (pkgs / "tinypkg").mkdir(parents=True)
-        (pkgs / "tinypkg" / "__init__.py").write_text('MARKER = "tinypkg-ok"\n', encoding="utf-8")
-        script = work / "use_tiny.py"
-        script.write_text(
-            textwrap.dedent(
-                """\
-                # /// script
-                # dependencies = ["tinypkg"]
-                # ///
-                import tinypkg
-                print(tinypkg.MARKER)
-                """
-            ),
-            encoding="utf-8",
-        )
         envs_dir = cache / "base"
         before = set(envs_dir.iterdir()) if envs_dir.exists() else set()
-
-        done = self.run_cli("use_tiny.py", cwd=work, cache=cache, pkgs_dir=pkgs)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("tinypkg-ok", done.stdout)
+        script = self._script(work, "use_tiny.py", "tinypkg", "import tinypkg\nprint(tinypkg.MARKER)")
+        for _ in range(2):  # the second run of a lease finds the package in the folder; uv leaves it as it is
+            done = self.run_cli(script, cwd=work, cache=cache, pkgs_dir=pkgs, index=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("tinypkg-ok", done.stdout)
         after = set(envs_dir.iterdir()) if envs_dir.exists() else set()
         self.assertEqual(after, before)
 
@@ -320,6 +323,55 @@ class MopPkgsTest(unittest.TestCase):
                 self.assertEqual(cli_run.main(["plain.py"]), 0)
         self.assertEqual(len(seen), 2)
         self.assertEqual(seen[1], seen[0])
+
+    def test_i_failed_install_line_names_the_packages_and_no_uv_text(self) -> None:
+        work, cache = self._case_dirs("i")
+        pkgs = work / "pkgs"
+        pkgs.mkdir()
+        done = self.run_cli(self._script(work, "need_new.py", "tinypkg>=99|needsbase"), cwd=work, cache=cache,
+                            pkgs_dir=pkgs, index=True)
+        self.assertEqual(self._one_line(done),
+                         "cad run: could not install needsbase, tinypkg; check the names and versions")
+
+    def test_j_extras_are_installed_when_the_package_is_already_there(self) -> None:
+        work, cache = self._case_dirs("j")
+        pkgs = work / "pkgs"
+        done = self.run_cli(self._script(work, "plain_extra.py", "extrapkg", "import extrapkg"), cwd=work,
+                            cache=cache, pkgs_dir=pkgs, index=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(list(pkgs.glob("tinypkg2*")), [])
+        done = self.run_cli(self._script(work, "with_extra.py", "extrapkg[x]", "import tinypkg2\nprint(tinypkg2.MARKER)"),
+                            cwd=work, cache=cache, pkgs_dir=pkgs, index=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("tinypkg2-ok", done.stdout)
+
+    def test_k_index_user_info_never_reaches_the_line(self) -> None:
+        from cad_server import mop_pkgs
+
+        secret = "S3CRETTOKEN"
+        port = self.index.server_address[1]
+        live = f"http://user:{secret}@127.0.0.1:{port}/simple/"
+        cases = {
+            live: f"Failed to fetch: `{live}deniedpkg/`",
+            f"http://user:{secret}@127.0.0.1:9/simple/": "",
+        }
+        lines = []
+        for index, said in cases.items():
+            with mock.patch.dict(os.environ, {"UV_DEFAULT_INDEX": index}):
+                lines.append(mop_pkgs._why(said, ["deniedpkg"]))
+        self.assertNotIn(secret, " ".join(lines))
+        self.assertIn("refused by the package cache: license check failed: denied: GPL-3.0-only", lines[0])
+        self.assertIn(f"Basic {base64.b64encode(f'user:{secret}'.encode()).decode()}", self.index.seen)
+        self.assertIn("the package index http://127.0.0.1:9/simple/ does not answer", lines[1])
+
+    def test_l_unreadable_index_answer_gives_the_install_line(self) -> None:
+        from cad_server import mop_pkgs
+
+        with mock.patch.dict(os.environ, {"UV_DEFAULT_INDEX": self.index_url}):
+            for name in UNREADABLE:
+                with self.subTest(name=name):
+                    self.assertEqual(mop_pkgs._why("", [name]),
+                                     f"could not install {name}; check the names and versions")
 
 
 if __name__ == "__main__":
