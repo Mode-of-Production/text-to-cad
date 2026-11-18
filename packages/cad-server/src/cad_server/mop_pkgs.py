@@ -12,15 +12,17 @@ per-program spec is cleared, so ``cad run`` makes no virtual environment. A fail
 
 from __future__ import annotations
 
+import base64
 import dataclasses
+import http.client
 import importlib
-import importlib.machinery
 import importlib.metadata
 import os
 import re
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
@@ -32,11 +34,8 @@ __all__ = ["ENV", "settle"]
 ENV = "CAD_RUN_PKGS_DIR"
 LICENCES = "MIT, BSD, Apache-2.0, ISC, PSF, MPL-2.0, Zlib, Unlicense, 0BSD, LGPL"
 INDEX_SETTINGS = ("UV_DEFAULT_INDEX", "UV_INDEX_URL")
-DOWN = re.compile(r"Connection refused|Request failed after|error sending request|tcp connect error|dns error"
-                  r"|failed to lookup address|timed out", re.I)
 CUTOFF = re.compile(r"exclude-newer|was published at", re.I)
 FETCHED = re.compile(r"Failed to fetch:\s*`?(?P<url>[^\s`]+)")
-NOT_FOUND = re.compile(r"`?(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)`? was not found in the package registry")
 
 
 def _norm(name: str) -> str:
@@ -92,17 +91,6 @@ def _guard(requirement: str, name: str, version: str) -> None:
     raise base.Refused(f"{requirement.strip()}: the platform has {name} {version}; drop the version or use {version}")
 
 
-def _present(pkgs_dir: str, requirement: str) -> bool:
-    """A requirement with no version whose package the folder already holds (an earlier run of this lease)."""
-    name = extras._name(requirement)
-    if name is None or _specifier(requirement) or not os.path.isdir(pkgs_dir):
-        return False
-    if any(_norm(dist.metadata["Name"] or "") == name for dist in importlib.metadata.distributions(path=[pkgs_dir])):
-        return True
-    module = name.replace("-", "_")
-    return module.isidentifier() and importlib.machinery.PathFinder.find_spec(module, [pkgs_dir]) is not None
-
-
 def _index() -> str:
     for setting in INDEX_SETTINGS:
         value = os.environ.get(setting, "").strip()
@@ -111,19 +99,32 @@ def _index() -> str:
     return ""
 
 
+def _shown(index: str) -> str:
+    """The index URL without its user info (a name or token in it never reaches a message)."""
+    parts = urllib.parse.urlsplit(index)
+    return urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+
+
 def _page(index: str, name: str) -> tuple[int | None, bytes]:
-    """The status and body of the index's page of ``name``: None when the index does not answer."""
-    request = urllib.request.Request(f"{index.rstrip('/')}/{name}/", headers={"Accept": "text/plain, */*"})
+    """The status and body of the index's page of ``name``: None when the index does not answer, 0 when its
+    answer does not read. User info in the index URL is sent as basic authentication, the way uv sends it."""
+    parts = urllib.parse.urlsplit(index)
+    headers = {"Accept": "text/plain, */*"}
+    if parts.username is not None:
+        pair = f"{urllib.parse.unquote(parts.username)}:{urllib.parse.unquote(parts.password or '')}"
+        headers["Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode()
+    request = urllib.request.Request(f"{_shown(index).rstrip('/')}/{name}/", headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=10) as answer:
-            return answer.status, b""
-    except urllib.error.HTTPError as error:
         try:
-            return error.code, error.read(4096)
-        except OSError:
-            return error.code, b""
-    except (OSError, ValueError):
+            with urllib.request.urlopen(request, timeout=10) as answer:
+                return answer.status, b""
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, error.read(4096)
+    except urllib.error.URLError:
         return None, b""
+    except (http.client.HTTPException, OSError, ValueError):
+        return 0, b""
 
 
 def _reason(body: bytes) -> str:
@@ -134,20 +135,14 @@ def _reason(body: bytes) -> str:
     return "no reason given"
 
 
-def _failed_name(said: str) -> str | None:
-    found = FETCHED.search(said)
-    name = found["url"].rstrip("/").rsplit("/", 1)[-1] if found else None
-    if name is None:
-        found = NOT_FOUND.search(said)
-        name = found["name"] if found else None
-    name = _norm(name) if name else None
-    return name if name and re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name) else None
+def _label(requirement: str) -> str:
+    return extras._name(requirement) or os.path.basename(requirement.rstrip("/\\")) or requirement
 
 
 def _why(said: str, wanted: list[str]) -> str:
-    """One line for a failed install: the package, the cause, what to do next."""
+    """One line for a failed install: the package, the cause, what to do next. uv's own text only picks the
+    cause (a date cutoff, the URL of a refused page); it is never part of the line."""
     text = " ".join(said.split())
-    index = _index()
     if CUTOFF.search(text):
         date = os.environ.get("UV_EXCLUDE_NEWER", "").strip() or "set by UV_EXCLUDE_NEWER"
         for requirement in wanted:
@@ -157,23 +152,23 @@ def _why(said: str, wanted: list[str]) -> str:
                     return f"{requirement} is newer than the platform's package date {date}; drop the version"
                 return (f"{requirement}: every version is newer than the platform's package date {date}; "
                         "use another package")
-    name = _failed_name(said)
-    if name and index.startswith(("http://", "https://")):
-        status, body = _page(index, name)
-        if status in (403, 451):
-            return (f"{name}: refused by the package cache: {_reason(body)}. Only packages with a permissive "
-                    f"licence ({LICENCES}) can be installed; use another package")
-        if status == 404:
-            return f"{name}: no package of this name on the package index; check the name or use another package"
-        if status is None:
-            return f"the package index {index} does not answer; extra packages cannot be installed now"
-    if DOWN.search(text):
-        return f"the package index {index or '(uv default)'} does not answer; extra packages cannot be installed now"
-    for line in said.splitlines():
-        if line.strip().startswith("error:"):
-            return line.strip()[len("error:"):].strip()
-    lines = [line.strip() for line in said.splitlines() if line.strip()]
-    return lines[-1] if lines else "uv could not install the declared packages"
+    index = _index()
+    if index.startswith(("http://", "https://")):
+        fetched = FETCHED.search(text)
+        names = [_norm(fetched["url"].rstrip("/").rsplit("/", 1)[-1])] if fetched else []
+        names += [name for name in map(extras._name, wanted) if name]
+        for name in dict.fromkeys(names):
+            if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name):
+                continue
+            status, body = _page(index, name)
+            if status in (403, 451):
+                return (f"{name}: refused by the package cache: {_reason(body)}. Only packages with a permissive "
+                        f"licence ({LICENCES}) can be installed; use another package")
+            if status == 404:
+                return f"{name}: no package of this name on the package index; check the name or use another package"
+            if status is None:
+                return f"the package index {_shown(index)} does not answer; extra packages cannot be installed now"
+    return f"could not install {', '.join(map(_label, wanted))}; check the names and versions"
 
 
 def _install(env: base.Environment, pkgs_dir: str, wanted: list[str], base_names: list[str]) -> None:
@@ -219,9 +214,8 @@ def settle(
             local = extras.local_package(requirement) if name is None else None
             wanted.append(os.path.abspath(local) if local is not None and extras._path_like(requirement)
                           else requirement)
-        missing = [requirement for requirement in wanted if not _present(pkgs_dir, requirement)]
-        if missing:
-            _install(env, pkgs_dir, missing, list(base_versions))
+        if wanted:
+            _install(env, pkgs_dir, wanted, list(base_versions))
 
     if wanted:
         current = [item for item in os.environ.get("PYTHONPATH", "").split(os.pathsep) if item and item != pkgs_dir]
