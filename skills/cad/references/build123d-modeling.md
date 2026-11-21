@@ -37,8 +37,8 @@ STEP's instances and the GLB's nodes.
 base.label = "base"
 lid.label = "lid"
 screws = [bd.Pos(x, y, 30) * screw for x, y in HOLES]
-for placed in screws:
-    placed.label = "m3_screw"          # siblings sharing a label are m3_screw.1, m3_screw.2, ...
+for placed, label in zip(screws, SCREW_LABELS):
+    placed.label = label               # under one parent, part names (labels) must differ
 fasteners = bd.Compound(children=screws, label="fasteners")
 assembly = bd.Compound(children=[base, lid, fasteners], label="electronics_enclosure")
 ```

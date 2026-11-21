@@ -147,6 +147,8 @@ is the script's folder; two explicit names in it must differ.
   (`plate().shape`), places and labels it, and returns a `Compound`. Each child builds in
   the same run and keeps its own document and id. Running a child's script alone leaves the assemblies that
   use it as they were: run the assembly.
+- **Under one parent, part names (labels) must differ.** The build refuses a model in which
+  two children of one parent have the same name, and its error names the name and the parent.
 - **`import build123d as bd`, and use it attribute-style** (`bd.Box`). The import is lazy:
   the kernel loads on first use, in the worker. `from build123d import Box`, or a
   module-level `bd.Color(...)` or `bd.Align` default, loads it at that line instead.
@@ -221,7 +223,7 @@ and the model's page stays the better place to look while editing.
 A reference such as `0dc50a92-a21f-5895-a245-ebdeb5352f3b#bracket/face 7` names geometry
 in a document by the server's own names: the document (a model's id, or a file's
 absolute path), `#`, a part or an assembly by the labels on its way from the root
-(`hand/finger.2` is the second component labelled `finger` in `hand`), then, after a
+(`hand/thumb` is the component labelled `thumb` in `hand`), then, after a
 slash, one element by its name (`f:`, `e:`, `v:`) or its number (`face 7`). The CAD
 viewer copies them. When a prompt names one, resolve it with `cad <type> inspect`:
 

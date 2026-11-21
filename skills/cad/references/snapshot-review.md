@@ -130,7 +130,7 @@ cad model snapshot "$ID" tmp/cut.png --camera back --display '{"clip": {"enabled
 ```
 
 Hide and isolate leave parts out, as the viewer's do: `display.hidden` is a list of
-part refs (an occurrence's path: `lid`, `hand/finger.2`; an assembly hides every part
+part refs (an occurrence's path: `lid`, `hand/thumb`; an assembly hides every part
 below it) the picture leaves out, `display.isolated` the parts it alone draws. A Quick
 Edit packet given to `--annotation` carries the person's own, which `--display` may
 override:

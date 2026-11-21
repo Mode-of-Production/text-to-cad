@@ -109,7 +109,7 @@ Helpers compile to channels:
 ## Naming parts
 
 Parts are named as a ref's owner names them, from the assembly the animation is on: a
-label (`latch`), a path (`feet/foot_1`, `hand/finger.2`), or a glob (`feet/*`,
+label (`latch`), a path (`feet/left`, `hand/thumb`), or a glob (`feet/*`,
 `wheel?`). A glob takes its outermost matches, each a part or an assembly of its own.
 Each name or match moves as one body: an assembly's parts together, about its centre.
 

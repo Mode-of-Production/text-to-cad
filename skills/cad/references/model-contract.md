@@ -197,8 +197,8 @@ if __name__ == "__main__":
   part placed ten times, in memory and in every file. A model that needs a B-rep of its
   own copies it with `BRepBuilderAPI_Copy`.
 - **Label every placement**: the label names the occurrence in refs, the viewer's tree,
-  a STEP's instances and a GLB's nodes. Siblings sharing a label are numbered among them
-  (`finger.2`).
+  a STEP's instances and a GLB's nodes. Under one parent, part names (labels) must differ:
+  the build refuses two children of one parent with the same name.
 - **A child's mechanism stays in its own document.** An assembly's joints are written in
   the assembly's body, on the parts it places ([kinematics](kinematics.md)).
 
