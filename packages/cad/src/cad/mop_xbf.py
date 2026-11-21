@@ -12,6 +12,9 @@ engine's internals changes this file alone. It leaves the fork when upstream shi
   frame (``volume``, ``area``, ``box``, ``centroid``, ``solids``).
 
 ``placed(facts, matrix)`` gives one prototype's facts where an occurrence stands.
+
+``siblings_differ(tree)`` (MoP 062-2 R12) refuses a built tree in which two children of one parent
+have the same name. The build calls it before it writes the document.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-__all__ = ["read", "placed"]
+__all__ = ["read", "placed", "siblings_differ"]
 
 
 def read(path: str | Path) -> dict[str, Any]:
@@ -36,3 +39,28 @@ def placed(facts: dict[str, Any], matrix: list[float]) -> dict[str, Any]:
     from cad.engine import refs
 
     return refs.placed_facts(facts, matrix)
+
+
+def siblings_differ(tree: Any) -> None:
+    """Raise ``ValueError`` (``duplicate_sibling``) when two children of one parent in ``tree``
+    (``document.collect``) have the same name. A child's name follows ``tree_structure``: its
+    component's label, else its prototype's name, else its parent's name and its place."""
+    seen: set[tuple[int, str]] = set()
+
+    def walk(prototype: Any, path: list[str]) -> None:
+        components = getattr(prototype, "components", None)
+        if components is None or (id(prototype), path[-1]) in seen:
+            return
+        seen.add((id(prototype), path[-1]))
+        names: set[str] = set()
+        for at, component in enumerate(components, 1):
+            held = component.prototype
+            name = component.name or held.name or f"{path[-1]}.{at}"
+            if name in names:
+                raise ValueError(
+                    f"duplicate_sibling: two children of {'/'.join(path)!r} are both named {name!r}. "
+                    "Under one parent, part names (labels) must differ: give each child its own label.")
+            names.add(name)
+            walk(held, [*path, name])
+
+    walk(tree.root, [tree.root.name])

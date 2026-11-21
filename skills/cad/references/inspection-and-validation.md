@@ -79,24 +79,24 @@ names, resolved in the document as the latest run left it:
 REF      = [FILE "#"] SELECTOR ("," SELECTOR)*
 SELECTOR = OWNER | [OWNER "/"] ELEMENT          no OWNER: the document's root
 OWNER    = SEGMENT ("/" SEGMENT)*               an occurrence's path, or its last segments
-SEGMENT  = LABEL | LABEL "." N | "QUOTED" ["." N]
+SEGMENT  = LABEL | "QUOTED"
 ELEMENT  = NAME | face N | edge N | vertex N    NAME: f:..., e:..., v:...
 ```
 
 ```text
-kit/hand/finger.2                       the second component labelled finger in hand
-finger.2/face 3                         face 3 of it: the path may start at any level that names one occurrence
+kit/hand/thumb                          the component labelled thumb in hand
+thumb/face 3                            face 3 of it: the path may start at any level that names one occurrence
 palm/f:kit.body.6;M:kit.relief          a face of palm by its name
-7a9724e8-f676-5676-acaa-160d7c6cc5fa#palm,finger.1   two selectors, with the model's id first
+7a9724e8-f676-5676-acaa-160d7c6cc5fa#palm,thumb      two selectors, with the model's id first
 /work/STEP/kit.step#palm                a file's document, by its absolute path
 "m3/screw"/f:kit.screw.1                a label holding '/', ',' or a quote is JSON-quoted
 plate/face 3                            in a document of one part, its elements by the document's name
 ```
 
-- **An occurrence is named by the labels on the way to it.** Siblings sharing a label are numbered
-  among them, in component order, so a repeated part is reached by its path, never by a number
-  across the document. A label naming several occurrences is refused with their paths (`finger
-  names 3 occurrences in kit: kit/hand/finger.1, kit/hand/finger.2, kit/hand/finger.3`), except one
+- **An occurrence is named by the labels on the way to it.** Under one parent, part
+  names (labels) must differ, so a repeated part is always reached by its path. A label naming
+  several occurrences is refused with their paths (`thumb names 2 occurrences in kit:
+  kit/left/thumb, kit/right/thumb`), except one
   an assembly shares with a part inside it: `stem` is the assembly, and the part is `stem/stem`.
 - **An element is named by its name or its number**, the part's own face, edge and vertex numbers
   that the viewer and `inspect` show. A name survives edits that a number does not. A bare element

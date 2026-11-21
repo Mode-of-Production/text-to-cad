@@ -865,6 +865,8 @@ def _tree(model: Any, result: Any, run: Any, report: dict[str, Any], context: An
 
     with memo.motion_reads() as reads:
         tree = document.collect(result, model.name, harvested)
+    from cad import mop_xbf  # MoP fork (062-2 R12): two children of one parent never share a name
+    mop_xbf.siblings_differ(tree)
     checks, keyed = (made_of[1], True) if tree.reused else (reads.checks, reads.keyed)
     if not tree.reused and made_of:
         memo.keep_harvest(run, name, made_of[0], tree.harvest, checks, keyed)

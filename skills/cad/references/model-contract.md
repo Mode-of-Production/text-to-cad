@@ -102,6 +102,8 @@ if __name__ == "__main__":
 - **A jointed child brings its mechanism**: its joints, states and sequences are in the
   assembly's document too. The joints between children are written in the assembly's
   body ([kinematics](kinematics.md#joints-place-parts-and-make-the-mechanism)).
+- Under one parent, part names (labels) must differ: the build refuses two children of one
+  parent with the same name.
 - Placing a part and what a placement shares are in [positioning](positioning.md); how
   labels name occurrences, in [references](inspection-and-validation.md#references).
 

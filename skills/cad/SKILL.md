@@ -107,6 +107,8 @@ every command, and give the person the page once ([Show the model](#show-the-mod
 - **An assembly calls its parts**: its body takes each part's shape (`plate().shape`), places and
   labels it, and returns a `Compound`. Each part keeps its own document. After editing a part, run the
   assembly's script.
+- **Under one parent, part names (labels) must differ.** The build refuses a model in which
+  two children of one parent have the same name, and its error names the name and the parent.
 - **Use `import build123d as bd`, attribute-style.** The import is lazy, so the kernel loads in the
   server; `from build123d import Box` or a module-level `bd.Color(...)` loads it in the script.
 - **Labels name parts** in every reference, check and export. Colours are sRGB hex

@@ -93,7 +93,7 @@ holds.
 
 Parts are named as a ref's owner names them
 ([references](inspection-and-validation.md#references)), from the assembly the animation
-is on: a label (`latch`), a path (`feet/foot_1`, `hand/finger.2`), or a glob (`feet/*`,
+is on: a label (`latch`), a path (`feet/left`, `hand/thumb`), or a glob (`feet/*`,
 `wheel?`). A glob matches a label, a numbered segment, or a path written with either
 (`*/screw` is every `screw` one level down), and takes its outermost matches, each a part
 or an assembly of its own. A name an assembly shares with a part inside it (`stem`
