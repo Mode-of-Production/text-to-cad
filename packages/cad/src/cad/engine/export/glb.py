@@ -55,6 +55,7 @@ from typing import Any
 
 import numpy as np
 
+from cad import mop_xbf
 from cad.engine.export.mesh import groups, meshes, placed_points, shaded
 from cad.engine.export.motion import Target, quaternion
 
@@ -181,6 +182,9 @@ def rendered(view: Any) -> Any:
         if index is not None:
             drawn[placed.instance] = index
     nodes, targets = _tree(view, drawn)
+    # MoP fork (062-2 R5 R8): extras.mop on each part's node (instance -> node) and each mesh.
+    mop_xbf.mark_glb(view, nodes, {target.instance: target.node for target in targets
+                                   if target.instance in drawn}, gltf_meshes, mesh_at)
     shown = [placed for placed in view.placements if placed.instance in drawn]
     animations = _animations(view, held, shown, targets, nodes, add, accessors)
     asked = {**({} if view.tolerance is None else {"meshedWithin": view.tolerance}),

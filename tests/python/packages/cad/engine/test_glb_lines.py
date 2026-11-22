@@ -14,6 +14,7 @@ from pathlib import Path
 import build123d as bd
 import numpy as np
 
+from cad import mop_xbf
 from cad.engine import build as engine_build
 from cad.engine import document, export
 from cad.engine.export import glb as glb_export
@@ -90,7 +91,9 @@ def _upstream_glb_module() -> types.ModuleType:
 
 
 def _unpatched_triangle_glb_bytes(view: export.View) -> bytes:
-    """The unpatched writer's GLB of ``view``: the upstream release's ``rendered``, not this fork's."""
+    """The unpatched writer's GLB of ``view``: the upstream release's ``rendered``, not this fork's.
+    With the fork's ``extras.mop`` put on its nodes and meshes as the patched
+    writer puts them (``mop_xbf.mark_glb``)."""
     upstream = _upstream_glb_module()
     made: dict[str, dict] = {}
     tree = upstream._tree
@@ -98,14 +101,31 @@ def _unpatched_triangle_glb_bytes(view: export.View) -> bytes:
     def kept_tree(view_, drawn):
         nodes, targets = tree(view_, drawn)
         made["drawn"] = dict(drawn)
-        made["node_of"] = {target.instance: target.node for target in targets if target.instance is not None}
+        made["node_of"] = {target.instance: target.node for target in targets if target.instance in drawn}
         return nodes, targets
 
     upstream._tree = kept_tree
     with tempfile.TemporaryDirectory(prefix="glb-upstream-") as folder:
         path = Path(folder) / "upstream.glb"
         upstream.rendered(view)(path)
-        return path.read_bytes()
+        gltf, blob = _read_glb(path)
+    # MoP 062-2 T10: the nodes' and meshes' ``extras.mop`` (tested in ``test_mop_xbf.py``), put as the
+    # patched writer puts them. ``mark_glb`` reads a mesh key's prototype only.
+    mesh_at = {(placed.prototype, placed.instance): made["drawn"][placed.instance]
+               for placed in view.placements if placed.instance in made["drawn"]}
+    mop_xbf.mark_glb(view, gltf["nodes"], made["node_of"], gltf["meshes"], mesh_at)
+    text = json.dumps(gltf, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)
+    blob = bytearray(blob)
+    while len(blob) % 4:
+        blob.append(0)
+    return b"".join([
+        struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(text) + 8 + len(blob)),
+        struct.pack("<II", len(text), 0x4E4F534A),
+        text,
+        struct.pack("<II", len(blob), 0x004E4942),
+        bytes(blob),
+    ])
 
 
 class GlbLinesTest(unittest.TestCase):
