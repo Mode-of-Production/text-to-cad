@@ -13,6 +13,8 @@ Grammar of a ``ref``:
     contains "/" or '"', or starts or ends with a character of ``SPACE``. Any other name is written
     as itself. Every name has exactly one spelling, so equal refs are equal strings.
   - Display name = the last segment. Kind = the first segment.
+  - ``segment(name)`` writes one name as a segment. A caller that builds a ref prefix from a name
+    (the room of ``Spaces/<room>``) quotes it with ``segment``.
 
 An in-file ref (``file_refs``, glb ``extras.mop.ref``) is the path below the file root, without the
 root segment and without a kind; the root itself is "". A full ref = model root + "/" + in-file ref.
@@ -66,7 +68,14 @@ def _needs_quote(name: str) -> bool:
     return name == "" or "/" in name or '"' in name or name[0] in SPACE or name[-1] in SPACE
 
 
-def _segment(name: str) -> str:
+def segment(name: Any) -> str:
+    """One name as it is written as a ``ref`` segment: a JSON string when it needs quotes, else itself.
+
+    Callers that build a prefix from a name (``Spaces/<room>`` for ``model_roots``) quote the name
+    with this function. A non-string input -> "" (never a valid segment).
+    """
+    if not isinstance(name, str):
+        return ""
     return json.dumps(name, ensure_ascii=False) if _needs_quote(name) else name
 
 
@@ -180,8 +189,8 @@ def file_refs(tree: Any) -> dict[str, Any]:
         if kids and depth + 1 > MAX_DEPTH:
             return {"refs": [], "error": "too_deep"}
         for kid in reversed(kids):
-            segment = _segment(kid["name"])
-            stack.append((kid, segment if path is None else f"{path}/{segment}", depth + 1))
+            name = segment(kid["name"])
+            stack.append((kid, name if path is None else f"{path}/{name}", depth + 1))
     return {"refs": found, "error": None}
 
 
@@ -196,7 +205,7 @@ def sketch_refs(tree: Any) -> dict[str, Any]:
     sketches, refused = _sketches(tree)
     if refused is not None:
         return {"refs": [], **refused}
-    return {"refs": [f"{SKETCH_KIND}/{_segment(k['name'])}" for k in sketches], "error": None}
+    return {"refs": [f"{SKETCH_KIND}/{segment(k['name'])}" for k in sketches], "error": None}
 
 
 def _sketches(tree: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
@@ -235,7 +244,7 @@ def sketch_marks(tree: Any) -> dict[str, Any]:
     sketches, refused = _sketches(tree)
     if refused is not None:
         return {"marks": [], **refused}
-    marks = [{"mop": {"ref": _segment(k["name"]), "kind": SKETCH_NODE_KIND},
+    marks = [{"mop": {"ref": segment(k["name"]), "kind": SKETCH_NODE_KIND},
               "instance": k.get("instance"), "prototype": k.get("prototype")} for k in sketches]
     return {"marks": marks, "error": None}
 
@@ -283,7 +292,7 @@ def model_roots(models: Any) -> dict[str, Any]:
         duplicate = _duplicate(prefix, [root for p, root in pairs if p == prefix])
         if duplicate is not None:
             return _refused("roots", duplicate)
-    return {"roots": [f"{prefix}/{_segment(root)}" for prefix, root in pairs], "error": None}
+    return {"roots": [f"{prefix}/{segment(root)}" for prefix, root in pairs], "error": None}
 
 
 def full_ref(root: Any, file_ref: Any) -> str:
@@ -426,7 +435,7 @@ def _walk(tree: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
         if kids and depth + 1 > MAX_DEPTH:
             return [], {"error": "too_deep"}
         ref = path or ""
-        refs = [_segment(k["name"]) if path is None else f"{path}/{_segment(k['name'])}" for k in kids]
+        refs = [segment(k["name"]) if path is None else f"{path}/{segment(k['name'])}" for k in kids]
         found.append({"ref": ref, "node": node, "parent": parent, "children": refs, "part": part})
         for kid, kid_ref in reversed(list(zip(kids, refs))):
             stack.append((kid, kid_ref, ref, depth + 1))
@@ -552,6 +561,7 @@ FUNCS = {
     "selection_element": selection_element,
     "extras_valid": extras_valid,
     "carry_selection": carry_selection,
+    "segment": segment,
 }
 
 
