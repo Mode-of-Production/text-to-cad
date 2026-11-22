@@ -42,6 +42,7 @@ from typing import Any
 
 import numpy as np
 
+from cad import mop_xbf
 from cad.engine.export.mesh import groups, meshes, placed_points, shaded
 
 __all__ = ["write"]
@@ -166,6 +167,7 @@ def write(view: Any, path: Path) -> None:
         nodes[0]["children"].append(len(nodes) - 1)
         node_of[placed.instance] = len(nodes) - 1
         shown.append(placed)
+    mop_xbf.mark_glb(view, nodes, node_of, gltf_meshes, mesh_at)  # MoP fork (062-2 R5 R8): extras.mop
     animations = _animations(view, held, shown, node_of, nodes, add, accessors)
     document = {"asset": {"version": "2.0", "generator": "cadgen engine"}, "scene": 0,
                 "scenes": [{"name": view.name, "nodes": [0]}], "nodes": nodes, "meshes": gltf_meshes,

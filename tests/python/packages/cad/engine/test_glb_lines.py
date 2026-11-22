@@ -12,6 +12,7 @@ from pathlib import Path
 import build123d as bd
 import numpy as np
 
+from cad import mop_xbf
 from cad.engine import build as engine_build
 from cad.engine import document, export
 from cad.engine.export import glb as glb_export
@@ -151,6 +152,7 @@ def _unpatched_triangle_glb_bytes(view: export.View) -> bytes:
         "scale": [0.001, 0.001, 0.001],
         "children": [],
     }]
+    node_of: dict[int, int] = {}
     for placed in view.placements:
         proto = view.prototypes[placed.prototype]
         proto_color = tuple(proto["color"]) if proto.get("color") is not None else None
@@ -164,6 +166,9 @@ def _unpatched_triangle_glb_bytes(view: export.View) -> bytes:
             "matrix": [float(v) for v in placed.matrix.T.ravel()],
         })
         nodes[0]["children"].append(len(nodes) - 1)
+        node_of[placed.instance] = len(nodes) - 1
+    # MoP 062-2 T10: the nodes' and meshes' ``extras.mop`` (tested in ``test_mop_xbf.py``).
+    mop_xbf.mark_glb(view, nodes, node_of, gltf_meshes, mesh_at)
 
     doc_json = {
         "asset": {"version": "2.0", "generator": "cadgen engine"},
