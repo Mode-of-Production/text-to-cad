@@ -7,8 +7,13 @@ JSON-shaped data: inputs are never mutated, results are new objects, nothing rai
 
 Grammar of a ``ref``:
   - Segments joined by "/". The first segment is one of ``KINDS``.
-  - A segment is a name. There is no sibling number. Siblings under one parent have unique names
-    (R12); a tree with two siblings of the same name is refused with "duplicate_sibling".
+  - A segment is a name. Under the sibling rule ``unique`` (the default, every furniture tree)
+    siblings under one parent have unique names (R12); a tree with two siblings of the same name is
+    refused with "duplicate_sibling". Under the sibling rule ``indexed`` (the room path: a room glb
+    names its parts after Three.js object names, which may repeat) the first sibling of a name keeps
+    the plain segment and each later one gets ``INDEX_MARK`` and its number in document order:
+    ``casing``, ``casing#2``, ``casing#3``. ``#`` has no other meaning in the grammar; an indexed
+    segment that equals a sibling's own segment is still "duplicate_sibling".
   - A name is written as a JSON string (``json.dumps``, ``ensure_ascii=False``) when it is empty,
     contains "/" or '"', or starts or ends with a character of ``SPACE``. Any other name is written
     as itself. Every name has exactly one spelling, so equal refs are equal strings.
@@ -21,7 +26,8 @@ root segment and without a kind; the root itself is "". A full ref = model root 
 
 The root child named ``sketches`` (SPACE_INPUT.md C57) is reserved: its branch holds sketches, not
 parts. ``file_refs`` leaves it out and ``sketch_refs`` turns its children into ``Sketches/<name>``.
-The same name deeper in the tree is an ordinary node.
+The same name deeper in the tree is an ordinary node. The reservation is a furniture-path rule: under the sibling rule
+``indexed`` (room glb trees) ``sketches`` is an ordinary node.
 
 Sketch nodes (decisions 2026-11-21, option (ga)): ``sketch_marks`` gives the glb ``extras.mop`` value
 of each sketch node, {"ref": <sketch name>, "kind": "sketch"}. The server gives the sketch model the
@@ -31,7 +37,8 @@ it by, and keeps a sketch node only under that root.
 Consumer functions (062-2 T118, T119): ``structure_parts`` (parts with their instance and
 prototype), ``part_tree`` (every node by in-file ref), ``located_root``, ``resolve_ref`` (a query
 to one node) and ``detect_glb_collision`` read the same tree under the same rules as ``file_refs``.
-They replace the retired ``part_ref.py`` functions of the same names; there is no sibling number.
+They replace the retired ``part_ref.py`` functions of the same names. Each takes the sibling rule as
+its last argument (``SIBLING_RULES``, default ``unique``); any other value -> "bad_siblings".
 
 Run the cases:
   python CONTRACT/ref/ref_path.py --cases CONTRACT/ref/ref_path_cases.json
@@ -62,6 +69,11 @@ NODE_KEYS = ("ref", "label_chain", "kind", "definition_chain")
 MESH_KEYS = ("kind", "label_chain")
 SKETCH_NODE_KIND = "sketch"
 NODE_KINDS = ("instance", "unique", SKETCH_NODE_KIND)
+# The sibling rule of a tree (R12): ``unique`` refuses two siblings of one name, ``indexed`` (room glb trees) numbers
+# the later ones ``<name>#<n>`` from 2 in document order; the numbered name is then written as a segment (quoted when
+# the name needs quotes, so a ref stays parseable).
+SIBLING_RULES = ("unique", "indexed")
+INDEX_MARK = "#"
 
 
 def _needs_quote(name: str) -> bool:
@@ -87,6 +99,24 @@ def _duplicate(parent: str, names: list[str]) -> dict[str, str] | None:
             return {"parent": parent, "name": name}
         seen.add(name)
     return None
+
+
+def _segments(parent: str, names: list[str], siblings: str) -> tuple[list[str], dict[str, str] | None]:
+    """The segments of sibling ``names`` under the sibling rule, or the duplicate {"parent", "name"} (R12)."""
+    if siblings == "unique":
+        duplicate = _duplicate(parent, names)
+        return ([], duplicate) if duplicate is not None else ([segment(n) for n in names], None)
+    count: dict[str, int] = {}
+    found: list[str] = []
+    for name in names:
+        count[name] = count.get(name, 0) + 1
+        found.append(segment(name if count[name] == 1 else f"{name}{INDEX_MARK}{count[name]}"))
+    seen: set[str] = set()
+    for name, seg in zip(names, found):
+        if seg in seen:
+            return [], {"parent": parent, "name": name}
+        seen.add(seg)
+    return found, None
 
 
 def _refused(key: str, duplicate: dict[str, str]) -> dict[str, Any]:
@@ -150,6 +180,10 @@ def _file_ref_error(file_ref: Any) -> str | None:
     return _parse(file_ref)[1]
 
 
+def _siblings_error(siblings: Any) -> str | None:
+    return None if isinstance(siblings, str) and siblings in SIBLING_RULES else "bad_siblings"
+
+
 def _tree_error(tree: Any) -> str | None:
     if not isinstance(tree, dict):
         return "not_object"
@@ -158,17 +192,18 @@ def _tree_error(tree: Any) -> str | None:
     return None
 
 
-def file_refs(tree: Any) -> dict[str, Any]:
+def file_refs(tree: Any, siblings: Any = "unique") -> dict[str, Any]:
     """In-file refs of every part in a structure ``tree`` (``cad.mop_xbf.read(p)['structure']['tree']``).
 
     A part is a node with a ``prototype`` or without children. The root segment is left out; a
     root that is itself a part has the ref "". The reserved root child ``sketches`` and its branch
     are left out. Order: depth first, children in order. Returns {"refs": [str], "error": None} or
     {"refs": [], "error": code}. Two siblings with the same name -> "duplicate_sibling" with
-    {"parent": in-file ref of the parent, "name": name}. Paths deeper than ``MAX_DEPTH`` segments
+    {"parent": in-file ref of the parent, "name": name} under the sibling rule ``unique``; under
+    ``indexed`` the later siblings of a name get ``#<n>``. Paths deeper than ``MAX_DEPTH`` segments
     -> "too_deep".
     """
-    error = _tree_error(tree)
+    error = _tree_error(tree) or _siblings_error(siblings)
     if error is not None:
         return {"refs": [], "error": error}
     found: list[str] = []
@@ -178,18 +213,18 @@ def file_refs(tree: Any) -> dict[str, Any]:
         kids, error = _kids(node)
         if error is not None:
             return {"refs": [], "error": error}
-        duplicate = _duplicate(path or "", [k["name"] for k in kids])
+        segs, duplicate = _segments(path or "", [k["name"] for k in kids], siblings)
         if duplicate is not None:
             return _refused("refs", duplicate)
         if "prototype" in node or not kids:
             found.append(path or "")
-        if path is None:
+        if path is None and siblings == "unique":  # the sketches branch is a furniture-path rule
             branch = _sketch_branch(kids)
+            segs = [g for k, g in zip(kids, segs) if k is not branch]
             kids = [k for k in kids if k is not branch]
         if kids and depth + 1 > MAX_DEPTH:
             return {"refs": [], "error": "too_deep"}
-        for kid in reversed(kids):
-            name = segment(kid["name"])
+        for kid, name in reversed(list(zip(kids, segs))):
             stack.append((kid, name if path is None else f"{path}/{name}", depth + 1))
     return {"refs": found, "error": None}
 
@@ -407,15 +442,15 @@ def carry_selection(selection: Any, commit_id: Any, refs: Any) -> dict[str, Any]
     return {"selection": kept, "error": None}
 
 
-def _walk(tree: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+def _walk(tree: Any, siblings: Any = "unique") -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Every node of a structure ``tree`` under the ``file_refs`` rules, or the refusal.
 
     Entries are depth first, children in order: {"ref", "node", "parent", "children", "part"}.
     ``parent`` is None for the root. ``children`` are in-file refs. The reserved root child
     ``sketches`` and its branch are left out. The refusal is {"error": code} plus "duplicate" for
-    "duplicate_sibling".
+    "duplicate_sibling". ``siblings`` is the sibling rule (``SIBLING_RULES``).
     """
-    error = _tree_error(tree)
+    error = _tree_error(tree) or _siblings_error(siblings)
     if error is not None:
         return [], {"error": error}
     found: list[dict[str, Any]] = []
@@ -425,31 +460,32 @@ def _walk(tree: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
         kids, error = _kids(node)
         if error is not None:
             return [], {"error": error}
-        duplicate = _duplicate(path or "", [k["name"] for k in kids])
+        segs, duplicate = _segments(path or "", [k["name"] for k in kids], siblings)
         if duplicate is not None:
             return [], {"error": "duplicate_sibling", "duplicate": duplicate}
         part = "prototype" in node or not kids
-        if path is None:
+        if path is None and siblings == "unique":  # the sketches branch is a furniture-path rule
             branch = _sketch_branch(kids)
+            segs = [g for k, g in zip(kids, segs) if k is not branch]
             kids = [k for k in kids if k is not branch]
         if kids and depth + 1 > MAX_DEPTH:
             return [], {"error": "too_deep"}
         ref = path or ""
-        refs = [segment(k["name"]) if path is None else f"{path}/{segment(k['name'])}" for k in kids]
+        refs = [g if path is None else f"{path}/{g}" for g in segs]
         found.append({"ref": ref, "node": node, "parent": parent, "children": refs, "part": part})
         for kid, kid_ref in reversed(list(zip(kids, refs))):
             stack.append((kid, kid_ref, ref, depth + 1))
     return found, None
 
 
-def structure_parts(tree: Any) -> dict[str, Any]:
+def structure_parts(tree: Any, siblings: Any = "unique") -> dict[str, Any]:
     """The parts of a structure ``tree`` with their occurrence fields (062-2 T118).
 
     Same parts, refs and order as ``file_refs``. Each part is {"ref": in-file ref, "instance",
     "prototype"}; a missing field is None. Returns {"parts": [...], "error": None} or
     {"parts": [], "error": code} (plus "duplicate" for "duplicate_sibling").
     """
-    entries, refused = _walk(tree)
+    entries, refused = _walk(tree, siblings)
     if refused is not None:
         return {"parts": [], **refused}
     parts = [{"ref": e["ref"], "instance": e["node"].get("instance"), "prototype": e["node"].get("prototype")}
@@ -457,7 +493,7 @@ def structure_parts(tree: Any) -> dict[str, Any]:
     return {"parts": parts, "error": None}
 
 
-def part_tree(tree: Any) -> dict[str, Any]:
+def part_tree(tree: Any, siblings: Any = "unique") -> dict[str, Any]:
     """Every node of a structure ``tree`` keyed by its in-file ref; the root is "" (062-2 T118).
 
     Value: {"kind": "part" | "group", "parent": ref or None, "children": [ref], "instance",
@@ -465,7 +501,7 @@ def part_tree(tree: Any) -> dict[str, Any]:
     root child ``sketches`` and its branch are left out. Returns {"tree": {...}, "error": None} or
     {"tree": {}, "error": code} (plus "duplicate" for "duplicate_sibling").
     """
-    entries, refused = _walk(tree)
+    entries, refused = _walk(tree, siblings)
     if refused is not None:
         return {"tree": {}, **refused}
     nodes = {e["ref"]: {"kind": "part" if e["part"] else "group", "parent": e["parent"],
@@ -488,7 +524,7 @@ def located_root(tree: Any) -> bool:
             and isinstance(tree.get("name"), str) and kids[0].get("name") == tree.get("name"))
 
 
-def resolve_ref(tree: Any, query: Any) -> dict[str, Any]:
+def resolve_ref(tree: Any, query: Any, siblings: Any = "unique") -> dict[str, Any]:
     """The one node of a structure ``tree`` that ``query`` names (062-2 T118).
 
     ``query`` uses the in-file ref grammar; "" is the root. An exact in-file ref names its node.
@@ -500,7 +536,7 @@ def resolve_ref(tree: Any, query: Any) -> dict[str, Any]:
     error = _file_ref_error(query)
     if error is not None:
         return {"ok": False, "error": error}
-    entries, refused = _walk(tree)
+    entries, refused = _walk(tree, siblings)
     if refused is not None:
         return {"ok": False, **refused}
     matches = [e for e in entries if e["ref"] == query]
