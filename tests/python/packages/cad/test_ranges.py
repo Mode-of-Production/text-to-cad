@@ -632,6 +632,46 @@ class Ranges(unittest.TestCase):
                                                      r"elbow, slide$"):
             xbf.ranges(document, joint=("elbo",))
 
+    def test_a_sweep_is_measured_in_a_checks_process_as_the_interference_check_is(self) -> None:
+        from cad import xbf
+        from cad.engine import api, worker
+        from cad.engine.contract import measuring
+
+        document = self.rig()
+        asked = []
+
+        def engine(source, check):  # the request ``api.check`` sends, answered by the checks process's own code
+            asked.append(check)
+            answer = worker._check({"source": {"path": str(Path(source).resolve())},
+                                    "check": {**check, "measures": measuring()}})
+            return {**answer["checked"], "measured_in": api.IN_ENGINE}
+
+        with mock.patch("cad.engine.api.check", engine):
+            result = xbf.ranges(document)
+        self.assertEqual([("ranges", {"step": 1.0, "clearance": 0.3, "joint": []})],
+                         [(check["process"], check["resolved"]) for check in asked], "the options are its key")
+        self.assertEqual("engine", result.measurements["measured_in"])
+        elbow = next(found for found in result.measurements["joints"] if found["joint"] == "elbow")
+        self.assertEqual((-30.0, 100.0), (elbow["lower"], elbow["upper"]), "the stops the caller's sweep finds")
+
+    def test_a_sweep_stopped_at_a_check_s_limit_is_not_checked_by_its_reason(self) -> None:
+        import contextlib
+        import io
+        import json
+
+        from cad.engine import api
+        from cad_server.cli.document_types import _ranges
+
+        document = self.rig()
+        stopped = api.EngineError("the manufacturing check was stopped with its process at 1500 MB, over a check's "
+                                  "memory limit of 1024 MB: nothing was measured")
+        stopped.reason = "over_memory"
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("cad.engine.api.check", side_effect=stopped), contextlib.redirect_stdout(out),                 contextlib.redirect_stderr(err):
+            code = _ranges("xbf")([str(document), "--json"], "cad xbf ranges")
+        said = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertEqual((3, "not_checked", "over_memory"), (code, said["status"], said["reason"]), err.getvalue())
+
     def test_a_document_with_no_joint_has_nothing_to_sweep(self) -> None:
         import build123d as bd
 

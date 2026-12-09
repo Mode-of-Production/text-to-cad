@@ -517,8 +517,10 @@ class Runner:
 
 
 # The check that is no manufacturing process's but runs as one does (``cad._internal.interference``): which parts of
-# the document share volume, measured by ``cad.build123d._interference`` in a checks process.
+# the document share volume, measured by ``cad.build123d._interference`` in a checks process. The joint sweep
+# (``cad._internal.ranges``) runs as one too: each joint's stops, measured in a checks process.
 INTERFERENCE = "interference"
+RANGES = "ranges"
 
 
 def _refusal(request: dict[str, Any]) -> str | None:
@@ -535,7 +537,7 @@ def _refusal(request: dict[str, Any]) -> str | None:
     process = check.get("process")
     if process is None:
         return None if isinstance(check.get("given", {}), dict) else "a check's given options are a table"
-    if process not in PROCESSES and process != INTERFERENCE:
+    if process not in PROCESSES and process not in (INTERFERENCE, RANGES):
         return f"a check's process is {', '.join(PROCESSES[:-1])} or {PROCESSES[-1]}, not {process!r}"
     return None if isinstance(check.get("resolved"), dict) else "a check's resolved options are a table"
 

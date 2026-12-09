@@ -536,6 +536,14 @@ def interference_check() -> Any:
     return named()
 
 
+def ranges_check() -> Any:
+    """The module that sweeps a document's joints in one of the engine's checks processes (``held``): the
+    joint stops' own (``cad._internal.ranges``), whose sweep imports the kernel only as it runs."""
+    from cad._internal import ranges
+
+    return ranges
+
+
 def producers_for(document_type: str) -> tuple[Producer, ...]:
     """The producers of one type, every integration's."""
     return tuple(producer for producer in _producers() if producer.document_type == document_type)

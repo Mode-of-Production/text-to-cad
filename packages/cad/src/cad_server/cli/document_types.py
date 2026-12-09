@@ -503,15 +503,18 @@ def _ranges(document_type: str) -> Callable[[list[str], str], int]:
         from cad.results import CheckFinding, CheckResult
         from cad_server._internal import integration_env
         from cad_server._internal.cli_from_function import (JSON_FLAG_DEST, _call_arguments, _explicit_option_dests,
-                                                            _verb, emit, generated_parser, run_cli)
+                                                            _verb, emit, generated_parser)
 
         target = (f"cad.{document_type}", "ranges")
         parser = _typed(generated_parser(target, prog=prog), document_type, "ranges", "source")
-        if integration_env.carries(INTEGRATION):
-            return run_cli(_verb(target), argv, prog=prog, parser=parser)
         parsed = parser.parse_args(argv)
         positional, keywords = _call_arguments(_verb(target), parsed,
                                                explicit_keywords=_explicit_option_dests(parser, argv))
+        if integration_env.carries(INTEGRATION):
+            # Swept in a checks process, as the interference check is: one stopped at a check's limits is not
+            # checked, by the engine's reason (``_verdict``), never a crash of this command.
+            return _verdict(lambda: _verb(target)(*positional, **keywords), prog=prog,
+                            as_json=bool(getattr(parsed, JSON_FLAG_DEST)), source=str(positional[0]))
 
         def said(line: str) -> None:
             print(f"{prog}: {line}", file=sys.stderr, flush=True)

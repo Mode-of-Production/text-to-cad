@@ -3,9 +3,12 @@
 ``model``, ``xbf`` and ``step`` each answer ``ranges`` with the same function, made for the type here (``ranges_for``):
 its signature takes a source of the type and plain values alone, so it is the type's (the signature rule), and what it
 runs is the kernel's -- the document read and described as a robot (``engine.describe``) and its joints swept against
-its parts' surfaces (``engine.ranges``) -- imported when it runs. A model, which the engine holds with no
-file, is exported by the engine to an ``.xbf`` in a temporary folder first, and the sweep reads that. It never writes
-the model: a model is code, and the person or the agent adopts the numbers into its joints' ranges.
+its parts' surfaces (``engine.ranges``) -- imported when it runs. It runs as the interference check does
+(``cad._internal.interference``): in one of the engine's checks processes (``cad.engine.api.check``, by ``held``),
+from a file's path or the bytes of a model the engine holds, held to a check's limits (``CAD_ENGINE_CHECK_SECONDS``,
+``CAD_ENGINE_CHECK_RSS_MB``) and kept by the document and the options asked. A file whose engine cannot be reached,
+or answers no check, is swept in the calling process (``measured_in``: ``caller``). It never writes the model: a
+model is code, and the person or the agent adopts the numbers into its joints' ranges.
 
 The answer is a check's (``cad.results.CheckResult``; ``StopsResult``, which says it as a table): a finding per joint (``joint_stops``, at the joint) saying its
 stops and which two parts meet past each, every number in ``measurements["joints"]``; a joint it cannot sweep (a
@@ -16,9 +19,9 @@ environment that holds the kernel.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,7 +30,7 @@ from typing import Any
 from cad._internal.refused import ArgumentRefused
 from cad.results import CheckFinding, CheckResult, _display
 
-__all__ = ["INTEGRATION", "StopsResult", "options", "ranges_for"]
+__all__ = ["INTEGRATION", "StopsResult", "held", "options", "ranges_for"]
 
 #: The integration the sweep runs with: the kernel reads and meshes the document.
 INTEGRATION = "build123d"
@@ -100,37 +103,49 @@ def ranges_for(document_type: str) -> Any:
         joint: sweep this joint alone (repeat it for several); default every joint a person moves. A name the
           document has no such joint by is refused, naming its joints.
         verbose: say on stderr each step as it starts (reading the document, sampling its surfaces, each joint)
-          and each joint's stops as it ends (a joint or a sampling that takes long is said either way).
+          and each joint's stops as it ends (a joint or a sampling that takes long is said either way); swept in
+          the engine, these are the checks process's, on the engine's log.
+
+        A sweep that does not complete raises as ``cad.engine.api.check`` says (``over_time``, ``over_memory``,
+        ``process_lost``, ...): never a result. ``measurements["measured_in"]`` says where it was swept.
         """
         joints = (joint,) if isinstance(joint, str) else tuple(joint)
         options(step=step, clearance=clearance, joint=joints)
         from cad._internal.document_type import refuse_other
+        from cad.engine import api
 
         refuse_other(document_type, source)
-        try:
-            from cad.engine.describe import describe
-            from cad.engine.export import Source
-            from cad.engine.ranges import sweep, unknown
-        except ModuleNotFoundError as error:
-            _missing(error)
-            raise
-        def say(line: str) -> None:
-            print(f"ranges: {line}", file=sys.stderr, flush=True)
-
-        started = time.perf_counter()
+        check = {"type": document_type, "process": "ranges", "candidates": False, "given": {},
+                 "resolved": {"step": float(step), "clearance": float(clearance), "joint": list(joints)}}
         if verbose:
-            say(f"reading {source} and meshing its parts")
-        with _readable(document_type, source) as (target, label):
-            description = describe(Source.read(target).view())
+            print(f"ranges: sweeping {source}", file=sys.stderr, flush=True)
         try:
-            unknown(description, joints)
-        except ValueError as error:
-            raise ArgumentRefused(f"--joint {error}") from None
-        # A long joint is said as it starts and ends whatever ``verbose`` says: a fine sweep takes minutes.
-        stops = sweep(description, step=float(step), clearance=float(clearance), joints=joints,
-                      told=say if verbose else None, progress=say)
-        return _result(label or Path(target), stops, step=float(step), clearance=float(clearance),
-                       seconds=time.perf_counter() - started)
+            checked = api.check(source, check)
+        except (api.Unreached, api.Unanswered):
+            if document_type == "model":  # a model is the engine's alone to read
+                raise
+            try:
+                from cad.engine.export import Source
+            except ModuleNotFoundError as error:
+                _missing(error)
+                raise
+            checked = {**held(Source.read(Path(source).expanduser()), check, verbose=verbose),
+                       "measured_in": api.IN_CALLER}
+        label = Path(str(getattr(source, "id", None) or source)) if document_type == "model" \
+            else Path(source).expanduser()
+        if "refused" in checked:
+            raise ArgumentRefused(str(checked["refused"]))
+        if "unmeasured" in checked:
+            from cad._internal.manufacturing import not_checked
+
+            return not_checked(label, str(checked["unmeasured"].get("message") or "the document could not be read"),
+                               str(checked["unmeasured"].get("code") or "document_unreadable"))
+        report = checked["measured"]["report"]
+        return StopsResult(ok=report["ok"], path=label,
+                           findings=tuple(CheckFinding(**finding) for finding in report["findings"]),
+                           summary=report["summary"],
+                           measurements={**report["measurements"], "measured_in": checked.get("measured_in"),
+                                         **({"reused": True} if checked.get("reused") else {})})
 
     ranges.__module__ = f"cad.{document_type}"
     ranges.__qualname__ = ranges.__name__ = "ranges"
@@ -138,8 +153,6 @@ def ranges_for(document_type: str) -> Any:
 
 
 def _result(path: Path, stops: list[Any], *, step: float, clearance: float, seconds: float) -> CheckResult:
-    import dataclasses
-
     findings: list[CheckFinding] = []
     joints = []
     for found in stops:
@@ -256,28 +269,40 @@ def _words(found: Any) -> str:
     return said
 
 
-class _readable:
-    """The file the sweep reads for ``source`` and what its result names it as: a file of its own type as it is; a
-    model, exported by the engine to an ``.xbf`` in a temporary folder removed once it is read, named by its id."""
+def held(source: Any, check: dict[str, Any], read: Any = None, *, verbose: bool = False) -> dict[str, Any]:
+    """The sweep one of the engine's checks processes runs of a document it holds (``source``, an
+    ``export.Source``), as ``check`` asks it (``{"type", "process": "ranges", "resolved": {"step", "clearance",
+    "joint"}}``). Plain data, as ``cad.build123d._interference.held`` answers: ``{"measured": {"process",
+    "resolved", "report"}}`` (the report the result's ``ok``, ``findings``, ``summary`` and ``measurements``) or
+    ``{"refused": words}`` for a joint the document has no such joint by."""
+    try:
+        from cad.engine.describe import describe
+        from cad.engine.ranges import sweep, unknown
+    except ModuleNotFoundError as error:
+        _missing(error)
+        raise
 
-    def __init__(self, document_type: str, source: Any) -> None:
-        self.document_type, self.source = document_type, source
-        self.folder: tempfile.TemporaryDirectory | None = None
+    def say(line: str) -> None:
+        print(f"ranges: {line}", file=sys.stderr, flush=True)
 
-    def __enter__(self) -> tuple[Path, Path | None]:
-        if self.document_type != "model":
-            return Path(self.source).expanduser(), None
-        from cad.engine.api import export
-
-        ident = getattr(self.source, "id", None) or str(self.source)
-        self.folder = tempfile.TemporaryDirectory(prefix="cad-ranges-")
-        target = Path(self.folder.name) / "model.xbf"
-        export(self.source, target, progress=False)
-        return target, Path(str(ident))
-
-    def __exit__(self, *_exc: object) -> None:
-        if self.folder is not None:
-            self.folder.cleanup()
+    resolved = dict(check.get("resolved") or {})
+    step, clearance = float(resolved["step"]), float(resolved["clearance"])
+    joints = tuple(resolved.get("joint") or ())
+    started = time.perf_counter()
+    if verbose:
+        say(f"reading {read or getattr(source, 'name', 'the document')} and meshing its parts")
+    description = describe(source.view())
+    try:
+        unknown(description, joints)
+    except ValueError as error:
+        return {"refused": f"--joint {error}"}
+    # A long joint is said as it starts and ends whatever ``verbose`` says: a fine sweep takes minutes.
+    stops = sweep(description, step=step, clearance=clearance, joints=joints, told=say if verbose else None,
+                  progress=say)
+    result = _result(Path("."), stops, step=step, clearance=clearance, seconds=time.perf_counter() - started)
+    report = {"ok": result.ok, "findings": [dataclasses.asdict(finding) for finding in result.findings],
+              "summary": result.summary, "measurements": result.measurements}
+    return {"measured": {"process": "ranges", "resolved": resolved, "report": report}}
 
 
 def _missing(error: ModuleNotFoundError) -> None:
