@@ -693,6 +693,70 @@ class Ranges(unittest.TestCase):
             with self.subTest(options), self.assertRaisesRegex(ArgumentRefused, flag):
                 xbf.ranges(self.folder / "missing.xbf", **options)
 
+    def test_points_over_the_memory_budget_sweep_on_exact_distances_to_the_same_stops(self) -> None:
+        from cad.engine import ranges
+        from cad.engine.describe import describe
+        from cad.engine.export import Source
+
+        description = describe(Source.read(self.rig()).view())
+        said: list[str] = []
+        # The rig's points fit any budget: none left, its parts' B-reps are measured exactly in their place.
+        with mock.patch.object(ranges, "_budget", return_value=0.0):
+            elbow, slide = ranges.sweep(description, told=said.append)
+        self.assertIn("measuring exact distances on", said[0])
+        self.assertEqual((-30.0, 100.0), (elbow.lower, elbow.upper))
+        self.assertEqual(("wall", "base"), (elbow.lower_contact.still, elbow.upper_contact.still))
+        self.assertTrue(-70.0 < slide.lower <= -68.0 and 23.0 <= slide.upper < 25.0, slide)
+        self.assertEqual(("wall", "end_stop"), (slide.lower_contact.still, slide.upper_contact.still))
+        self.assertIn(("carriage", "base"), slide.resting, "seated on the base all along, which stops nothing")
+        said.clear()
+        ranges.sweep(description, told=said.append)  # within the budget: points
+        self.assertIn("sampling", said[0])
+
+    def test_a_four_bar_loop_is_driven_by_its_opening_and_solved_closed(self) -> None:
+        import sys
+
+        import numpy as np
+
+        from cad.engine import ranges
+        from cad.engine.description import Closure, Description, Joint, Link
+
+        def at(x: float, y: float) -> np.ndarray:
+            found = np.eye(4)
+            found[:2, 3] = x, y
+            return found
+
+        # Ground pivots at (0, 0) and (40, 0) mm, a crank to (0, 20), a rocker to (30, 30), and the coupler ("cup")
+        # between their ends: the rocker-to-cup pin closes the loop. Every axis is Z. The two links are not parallel, so
+        # the cup turns as the crank does (parallel, it would only translate there: a dead point of its turn).
+        links = [Link("base", np.eye(4)), Link("crank", at(0, 0)), Link("cup", at(0, 0.02)), Link("rocker", at(0.04, 0))]
+        joints = [Joint("crank_pin", "revolute", "base", "crank", at(0, 0)),
+                  Joint("cup_pin", "revolute", "crank", "cup", at(0, 0.02)),
+                  Joint("rocker_pin", "revolute", "base", "rocker", at(0.04, 0))]
+        closure = Closure("close", "revolute", "rocker", "cup", at(-0.01, 0.03), at(0.03, 0.01),
+                          loop=("rocker_pin", "close", "cup_pin", "crank_pin"))
+        sweep = ranges._Sweep(Description("four_bar", links, joints, closures=[closure]), 1.0, 0.3, lambda _l: None)
+        loop = sweep.loops["close"]
+        self.assertEqual("", loop.why)
+        # Its opening is the cup's turn against the base, where the two branches part: crank pin plus cup pin.
+        self.assertEqual((["crank_pin", "cup_pin"], "base", "cup"),
+                         ([joint.name for joint in loop.branch], loop.joint.parent, loop.joint.child))
+        ranges.unknown(sweep.description, ("close",))  # the loop is a joint the sweep moves, by its closing joint
+        for degrees in (-4.0, 25.0):
+            frames = sweep.frames({"close": math.radians(degrees)})
+            turned = math.degrees(math.atan2(frames["cup"][1, 0], frames["cup"][0, 0]))
+            self.assertAlmostEqual(degrees, turned, places=3)
+            closing_on_rocker = (frames["rocker"] @ closure.origin)[:3, 3]
+            closing_on_cup = (frames["cup"] @ closure.frame)[:3, 3]
+            self.assertLess(float(np.abs(closing_on_rocker - closing_on_cup).max()), 1e-6, degrees)
+        # Past -5.7 degrees the cup turns no farther (its links' dead point): the loop is said locked there.
+        with self.assertRaisesRegex(ranges._Locked, "does not reach an opening of -6 deg"):
+            sweep.frames({"close": math.radians(-10.0)})
+        # Without MuJoCo a loop's sweep is refused by name; nothing else needs it.
+        fresh = ranges._Sweep(Description("four_bar", links, joints, closures=[closure]), 1.0, 0.3, lambda _l: None)
+        with mock.patch.dict(sys.modules, {"mujoco": None}), self.assertRaisesRegex(ModuleNotFoundError, "MuJoCo"):
+            fresh.frames({"close": 0.1})
+
 
 if __name__ == "__main__":
     unittest.main()

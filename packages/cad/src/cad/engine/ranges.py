@@ -13,6 +13,14 @@ turn each way (one clear a full turn has no stop); a sliding one as far as the w
 A cylindrical or spherical joint, two or three values, is not swept, nor is a joint of a loop
 (``Description.closures``), which moves only with the rest of its loop.
 
+**Loops.** A loop is swept as one joint, named by its closing joint: its opening, the turn of the link where its
+branches meet against the link where they part, a degree at a time, each pose solved with MuJoCo (``_Loop``). A loop
+that is not planar is not swept; one that reaches a dead point stops there, said in ``why``.
+
+**Where memory runs short.** The samples below cost ``POINT_BYTES`` each. Where their estimate passes what the
+process may take (``_budget``) and every part has a B-rep, the same sweep is measured on exact B-rep distances
+(``_Exact``, which says what of the rules below changes), within ``EXACT_BUDGET`` seconds a joint.
+
 **The test is on surfaces**, the way the parts would meet: each part's own surface (its mesh, as the
 viewer draws it), every part against every other. Where a simulator stops a joint, with the collision
 shapes a MuJoCo function chose, is a question for the simulator on its file. Each surface is sampled so
@@ -139,6 +147,7 @@ from __future__ import annotations
 
 import math
 import time
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -295,6 +304,35 @@ LONG = 15.0
 QUIET = 15.0
 #: Poses after which a joint's estimate said at its start is checked against the time they took (``_Sweep.joint``).
 RECALIBRATED = 10
+#: Bytes one surface sample costs through a sweep: 330-350 measured on a wall cabinet, 283 on a fan (MoP 075 R9, R8).
+POINT_BYTES = 350
+#: The memory, MB, the samples may take where the process has no cgroup limit to read: the sandbox pool's default cap.
+MEMORY_BUDGET_MB = 2048
+#: Seconds one joint's exact-distance sweep (``_Exact``) may take; past it the sweep ends where it got to, said in
+#: ``why``. An estimate, not a measure: a fan head's 720 poses took 577 s and a cabinet door's 205 took 0.14 s (MoP 075
+#: R11); no worse model was measured.
+EXACT_BUDGET = 120.0
+#: The proximity query's triangles' deflection, mm: it picks the face pairs the exact distance is measured on (R11).
+DEFLECTION = 0.1
+#: The common volume, mm^3, a pair touching as built must gain to meet on the exact path: ``STOP_AREA`` pushed
+#: ``PRESSED`` deeper (the module's **Their contact grows** and **Pushed in**, as one volume).
+GROWN_VOLUME = STOP_AREA * PRESSED
+#: A loop's pose is settled when its equalities hold within this (metres, radians) and its joints are still (rad/s).
+SETTLED = 1e-7
+#: MuJoCo steps a loop may take to settle one degree of its opening before it is said locked there.
+SETTLE_STEPS = 20_000
+
+
+def _budget() -> float:
+    """The bytes the samples may take: what the process's cgroup leaves (``memory.max`` less ``memory.current``), or
+    ``MEMORY_BUDGET_MB`` where there is no limit to read."""
+    try:
+        limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        if limit != "max":
+            return float(int(limit) - int(Path("/sys/fs/cgroup/memory.current").read_text()))
+    except (OSError, ValueError):
+        pass
+    return MEMORY_BUDGET_MB * 1024.0 ** 2
 
 
 def sweep(description: Any, *, step: float = 1.0, clearance: float = RESOLUTION, joints: tuple[str, ...] = (), told: Callable[[str], None] | None = None,
@@ -312,8 +350,10 @@ def sweep(description: Any, *, step: float = 1.0, clearance: float = RESOLUTION,
 
 
 def unknown(description: Any, joints: tuple[str, ...]) -> None:
-    """Refuse a joint name the sweep moves no joint by, naming the ones it does (``Description.controls``)."""
-    controls = [joint.name for joint in description.controls()]
+    """Refuse a joint name the sweep moves no joint by, naming the ones it does (``Description.controls``, and each
+    loop by its closing joint's name: the module's **Loops**)."""
+    controls = [joint.name for joint in description.controls()] + [
+        closure.name for closure in (getattr(description, "closures", None) or ())]
     missing = [name for name in joints if name not in controls]
     if missing:
         raise ValueError(f"{', '.join(repr(name) for name in missing)} {'is' if len(missing) == 1 else 'are'} "
@@ -753,6 +793,8 @@ class _Sweep:
         # Each joint of a loop, and the loop's joints: a loop moves as a whole, so none of them moves alone.
         self.looped = {label: closure.loop for closure in (getattr(description, "closures", None) or ())
                        for label in closure.loop}
+        self.loops: dict[str, _Loop] = {}
+        self.loops = {closure.name: _Loop(self, closure) for closure in (getattr(description, "closures", None) or ())}
         # Every part's surface samples in its link's frame, and which part each point is.
         self.parts: list[tuple[str, str]] = []  # (part, link) by part index
         self.points: dict[str, np.ndarray] = {}
@@ -770,6 +812,14 @@ class _Sweep:
         # Said before it starts: on a vendor STEP the sampling alone takes seconds, before any joint is swept.
         estimate = int(sum(_area(vertices, faces) for *_named, vertices, faces in surfaces)
                        / self.resolution ** 2)
+        # Points where they fit in memory, exact distances where they do not (the module's **Where memory runs short**).
+        self.exact = _Exact.of(description) if estimate * POINT_BYTES > _budget() else None
+        if self.exact is not None:
+            self.told(f"{_count(estimate)} sample points would take about {estimate * POINT_BYTES / 1024 ** 3:.1f} GB: "
+                      f"measuring exact distances on {len(surfaces)} part solid{'s' if len(surfaces) != 1 else ''}")
+            for link in description.links:
+                self.parts.extend((name, link.name) for name, _path, _geometry in _tested(link))
+            return
         said = (f"sampling {len(surfaces)} part surface{'s' if len(surfaces) != 1 else ''} to within "
                 f"{RESOLUTION:g} mm: about {_count(estimate)} points")
         if estimate > SAMPLED_LONG:
@@ -1064,6 +1114,9 @@ class _Sweep:
         (``value = ratio * leader + offset``), every other joint at zero."""
         from cad.engine.describe import motion
 
+        for name, loop in self.loops.items():
+            if name in values:
+                values = {**values, **loop.values(values[name])}
         found = {self.description.root.name: np.asarray(self.description.root.frame, dtype=float)}
         for joint in self.description.joints:
             count = {"cylindrical": 2, "spherical": 3}.get(joint.kind, 1)
@@ -1084,7 +1137,10 @@ class _Sweep:
         return values.get(name, 0.0)
 
     def moved_by(self, name: str) -> set[str]:
-        """The links ``name`` moves: its child's subtree, and the subtrees of the joints that follow it."""
+        """The links ``name`` moves: its child's subtree, and the subtrees of the joints that follow it; a loop's, what
+        any joint of it moves."""
+        if name in self.loops:
+            return set().union(*(self.moved_by(joint.name) for joint in self.loops[name].joints))
         followers = [joint for joint in self.description.joints
                      if joint.name == name or self._leads(name, joint)]
         found = {joint.child for joint in followers}
@@ -1123,7 +1179,8 @@ class _Sweep:
 
     def run(self) -> list[JointStops]:
         found = []
-        controls = [joint for joint in self.description.controls() if not self.only or joint.name in self.only]
+        controls = [joint for joint in self.description.controls() + [loop.joint for loop in self.loops.values()]
+                    if not self.only or joint.name in self.only]
         self.began = time.perf_counter()
         for at, joint in enumerate(controls, 1):
             started = time.perf_counter()
@@ -1148,11 +1205,17 @@ class _Sweep:
         if joint.kind not in SWEPT:
             stops.swept, stops.why = False, f"a {joint.kind} joint has {2 if joint.kind == 'cylindrical' else 3} values"
             return stops
-        if joint.name in self.looped:
+        loop = self.loops.get(joint.name)
+        if loop is not None and loop.why:
+            stops.swept, stops.why = False, loop.why
+            return stops
+        if joint.name in self.looped and loop is None:
             stops.swept, stops.why = False, (f"it is in the loop through {', '.join(self.looped[joint.name])}, which "
                                              "moves as a whole: no joint of it moves alone")
             return stops
         moving = self.moved_by(joint.name)
+        if self.exact is not None:
+            return self._exact_joint(joint, stops, moving, turning, scale)
         mover_links = [name for name in self.points if name in moving]
         still_links = [name for name in self.points if name not in moving]
         if not mover_links:
@@ -1196,9 +1259,9 @@ class _Sweep:
         # The parts a turn carries on circles about its axis (the module's **Near, in a turn**): those it moves, less
         # what a joint that follows it moves, which turns about that joint's axis or slides along it.
         followed = set().union(*(self.moved_by(name) for name in led))
-        circling = np.array([turning and link in moving and link not in followed for _part, link in self.parts],
-                            dtype=bool)
-        if not led:
+        circling = np.array([turning and loop is None and link in moving and link not in followed
+                             for _part, link in self.parts], dtype=bool)
+        if not led and loop is None:
             # Alone, the joint moves its points on circles about its axis (or lines along it): one whose circle
             # passes no still point's within the clearance never comes within it, and is left out of every pose.
             inverse = np.linalg.inv(axis)
@@ -1505,7 +1568,11 @@ class _Sweep:
             clash: Contact | None = None
             for k in range(1, count + 1):
                 value = sign * k * step
-                now = met_at(value, own=clash is not None)
+                try:
+                    now = met_at(value, own=clash is not None)
+                except _Locked as locked:
+                    stops.why = _joined(stops.why, str(locked))
+                    break
                 tick()
                 # A contact is a pair met at a pose and the next: a graze at one pose alone is none.
                 met = sorted((pair for pair in now if pair in before), key=lambda pair: (before[pair], pair))
@@ -1526,7 +1593,7 @@ class _Sweep:
                 stops.upper, stops.upper_contact = stop if stop is not None else (None, None)
                 stops.upper_clash = clash
 
-        if stops.lower_contact is None and stops.upper_contact is None:
+        if stops.lower_contact is None and stops.upper_contact is None and not stops.why:
             stops.why = "clear all the way round" if turning else "clear over the document's extent each way"
 
         def rounded(gap: float | None) -> float | None:
@@ -1537,6 +1604,157 @@ class _Sweep:
                            rounded(at_stop[1].get((a, b))) if 1 in at_stop else None)
                       for (a, b), gap in near]
         stops.overlapping = [Overlap(self.parts[a][0], self.parts[a][1], self.parts[b][0], self.parts[b][1], *shared)
+                             for (a, b), shared in sorted(overlaps.items(), key=lambda item: -item[1][0])]
+        return stops
+
+    def _exact_joint(self, joint: Any, stops: JointStops, moving: set[str], turning: bool, scale: float) -> JointStops:
+        """``joint`` swept on exact distances (``_Exact``, the module's **Where memory runs short**): the same poses,
+        the same two-pose stop and clash rule and the same results as on points, each pair met where its exact gap
+        closes under its bound or, touching as built, where the volume it shares grows by ``GROWN_VOLUME``."""
+        exact = self.exact
+        movers = [part for part, (_name, link) in enumerate(self.parts) if link in moving]
+        stills = [part for part, (_name, link) in enumerate(self.parts) if link not in moving]
+        if not movers:
+            stops.swept, stops.why = False, "the parts it moves have no collision geometry"
+            return stops
+        child_side, parent_side = self.rigid(joint.child) & moving, self.rigid(joint.parent) - moving
+        rest = self.frames({})
+        looked = self.clearance / CLOSED + RESOLUTION
+        still = {part: exact.placed(part, rest[self.parts[part][1]]) for part in stills}
+        boxes = {part: exact.box(shape, 0.0) for part, shape in still.items()}
+        axis = rest[joint.parent] @ np.asarray(joint.origin, dtype=float)
+        direction, origin = axis[:3, 2], axis[:3, 3] * 1000.0
+        led = any(other.follows is not None and self._leads(joint.name, other) for other in self.description.joints)
+        circling = turning and not led and joint.name not in self.loops  # the module's **Near, in a turn**
+        bound: dict[tuple[int, int], float] = {}
+        close: dict[tuple[int, int], float] = {}  # within the clearance as built, mm
+        touching: dict[tuple[int, int], float] = {}  # under RESOLUTION as built: the volume they share, mm^3
+        overlaps: dict[tuple[int, int], tuple[float, float]] = {}
+        for moving_part in movers:
+            shape = exact.placed(moving_part, rest[self.parts[moving_part][1]])
+            reach = exact.box(shape, looked)
+            for still_part in stills:
+                if reach.IsOut(boxes[still_part]):
+                    continue
+                pair = (moving_part, still_part)
+                gap, _at = exact.gap(shape, still[still_part], looked, moving_part, still_part)
+                if gap < RESOLUTION:
+                    close[pair] = gap
+                    touching[pair] = shared = exact.volume(shape, still[still_part])
+                    if shared > GROWN_VOLUME:
+                        depth = exact.depth(shape, still[still_part])
+                        if depth > 2 * RESOLUTION:
+                            overlaps[pair] = (round(shared, 1), round(depth, 2))
+                elif gap < looked:
+                    bound[pair] = min(self.clearance, CLOSED * (gap - RESOLUTION))
+                    if gap < self.clearance:
+                        close[pair] = gap
+
+        def met_at(value: float, own: bool = False) -> dict[tuple[int, int], float]:
+            frames = self.frames({joint.name: value})
+            found: dict[tuple[int, int], float] = {}
+            for moving_part in movers:
+                link = self.parts[moving_part][1]
+                if own and link not in child_side:
+                    continue
+                shape = exact.placed(moving_part, frames[link])
+                reach = exact.box(shape, self.clearance)
+                for still_part in stills:
+                    if (own and self.parts[still_part][1] not in parent_side) or reach.IsOut(boxes[still_part]):
+                        continue
+                    pair = (moving_part, still_part)
+                    if pair in touching:
+                        if exact.volume(shape, still[still_part]) > touching[pair] + GROWN_VOLUME:
+                            found[pair] = 0.0
+                        continue
+                    pad = bound.get(pair, self.clearance)
+                    if pad <= 0:
+                        continue
+                    gap, at = exact.gap(shape, still[still_part], pad, moving_part, still_part, first=True)
+                    if gap < pad and circling and not gap < ARC * float(np.linalg.norm(np.cross(direction, at - origin))):
+                        continue
+                    if gap < pad:
+                        found[pair] = gap
+            return found
+
+        def gaps_at(value: float, pairs: list[tuple[int, int]]) -> dict[tuple[int, int], float | None]:
+            frames = self.frames({joint.name: value})
+            found: dict[tuple[int, int], float | None] = {}
+            for moving_part, still_part in pairs:
+                gap = exact.gap(exact.placed(moving_part, frames[self.parts[moving_part][1]]), still[still_part],
+                                looked, moving_part, still_part)[0]
+                found[(moving_part, still_part)] = None if math.isinf(gap) else gap
+            return found
+
+        def contact_at(pair: tuple[int, int], value: float, gap: float) -> Contact:
+            moving_part, still_part = self.parts[pair[0]], self.parts[pair[1]]
+            rested = close.get(pair)
+            volume, depth = overlaps.get(pair, (None, None))
+            return Contact(moving_part[0], moving_part[1], still_part[0], still_part[1], round(value * scale, 6),
+                           near=None if rested is None else round(rested, 4),
+                           gap=None if volume is not None else round(gap, 4), overlap=volume, depth=depth)
+
+        stops.resting = sorted({(self.parts[a][0], self.parts[b][0]) for (a, b), gap in close.items()
+                                if gap < RESOLUTION})
+        near = sorted(((pair, gap) for pair, gap in close.items() if gap >= RESOLUTION), key=lambda item: item[1])
+        step = self.step / scale
+        if turning:
+            reach_all = math.radians(TURN)
+        else:
+            whole = exact.box(exact.placed(0, rest[self.parts[0][1]]), 0.0)
+            for part in range(1, len(self.parts)):
+                whole.Add(exact.box(exact.placed(part, rest[self.parts[part][1]]), 0.0))
+            low, high = np.array(whole.CornerMin().Coord()), np.array(whole.CornerMax().Coord())
+            reach_all = float(np.linalg.norm(high - low)) / 1000.0 + step
+        count = int(math.ceil(reach_all / step - 1e-9))
+        self.told(f"sweeping {joint.name} ({self.place}) by exact distance")
+        started = time.perf_counter()
+        at_stop: dict[int, dict[tuple[int, int], float | None]] = {}
+        for sign in (-1, 1):
+            if sign == 1 and turning and stops.lower_contact is None and stops.lower_clash is None and not stops.why:
+                break  # nothing met a full turn one way: nothing meets the other way either
+            before: dict[tuple[int, int], float] = {}
+            stop: tuple[float, Contact] | None = None
+            clash: Contact | None = None
+            for k in range(1, count + 1):
+                value = sign * k * step
+                if time.perf_counter() - started > EXACT_BUDGET:
+                    stops.why = _joined(stops.why, f"its {EXACT_BUDGET:g} s budget ended the sweep at "
+                                                   f"{value * scale - sign * self.step:+g} {stops.unit}: clear that far")
+                    break
+                try:
+                    now = met_at(value, own=clash is not None)
+                except _Locked as locked:
+                    stops.why = _joined(stops.why, str(locked))
+                    break
+                met = sorted((pair for pair in now if pair in before), key=lambda pair: (before[pair], pair))
+                own = [pair for pair in met if self.parts[pair[0]][1] in child_side
+                       and self.parts[pair[1]][1] in parent_side]
+                if met and clash is None and not own:
+                    clash = contact_at(met[0], value - sign * step, before[met[0]])
+                if own:
+                    stop = (round((value - 2 * sign * step) * scale, 6),
+                            contact_at(own[0], value - sign * step, before[own[0]]))
+                    at_stop[sign] = gaps_at(value - 2 * sign * step, [pair for pair, _gap in near])
+                    break
+                before = now
+            if sign < 0:
+                stops.lower, stops.lower_contact = stop if stop is not None else (None, None)
+                stops.lower_clash = clash
+            else:
+                stops.upper, stops.upper_contact = stop if stop is not None else (None, None)
+                stops.upper_clash = clash
+        if stops.lower_contact is None and stops.upper_contact is None and not stops.why:
+            stops.why = "clear all the way round" if turning else "clear over the document's extent each way"
+
+        def rounded(gap: float | None) -> float | None:
+            return None if gap is None else round(gap, 4)
+
+        stops.near = [Near(*self.parts[a], *self.parts[b], round(gap, 4),
+                           rounded(at_stop[-1].get((a, b))) if -1 in at_stop else None,
+                           rounded(at_stop[1].get((a, b))) if 1 in at_stop else None)
+                      for (a, b), gap in near]
+        stops.overlapping = [Overlap(*self.parts[a], *self.parts[b], *shared)
                              for (a, b), shared in sorted(overlaps.items(), key=lambda item: -item[1][0])]
         return stops
 
@@ -1656,3 +1874,284 @@ def _said(stops: JointStops) -> str:
 
     return (f"lower {end(stops.lower, stops.lower_contact, stops.lower_clash)}, "
             f"upper {end(stops.upper, stops.upper_contact, stops.upper_clash)}")
+
+
+def _joined(said: str, more: str) -> str:
+    return f"{said}; {more}" if said else more
+
+
+def _location(matrix: np.ndarray) -> Any:
+    """A rigid 4x4 matrix in mm as an OCCT location."""
+    from OCP.gp import gp_Trsf
+    from OCP.TopLoc import TopLoc_Location
+
+    trsf = gp_Trsf()
+    trsf.SetValues(*(float(value) for value in matrix[:3, :4].ravel()))
+    return TopLoc_Location(trsf)
+
+
+class _Exact:
+    """The parts' B-reps, measured by exact distance where their samples would not fit in memory (the module's
+    **Where memory runs short**; MoP 075 R10, R11). ``_Sweep.__init__`` estimates the samples (total mesh area over
+    ``RESOLUTION`` squared) and takes this form where they times ``POINT_BYTES`` pass ``_budget``; every part must have
+    a B-rep (a mesh file's part has none), or the sweep stays on points.
+
+    A pair's gap: ``BRepExtrema_ShapeProximity`` on each part's triangles (meshed once at ``DEFLECTION``, asked within
+    the pad and twice the deflection, so no face pair within the pad is missed) picks the face pairs near, a box test
+    drops the rest, and ``BRepExtrema_DistShapeShape`` (multithreaded) measures each pair left; a proximity not done
+    is no pair near. The volume two parts share: ``BRepAlgoAPI_Common`` and ``BRepGProp``.
+
+    What changes from the point rules (the result fields stay):
+
+    - **Overlap depth** (``Overlap.depth``, ``Contact.depth``) is approximate. OCCT has no penetration-depth call. It
+      is the farthest vertex of the two parts' common solid from the still part's faces: exact for flat faces, short
+      of the truth where a curved face lies deepest between vertices.
+    - **The contact-area rule is replaced.** On points a pair touching as built meets where more than ``STOP`` new
+      samples (``STOP_AREA`` mm^2) come within ``RESOLUTION`` (**Their contact grows**) or lie ``PRESSED`` deeper
+      (**Pushed in**). OCCT has no contact-area call. Here such a pair meets where the volume it shares grows by
+      ``GROWN_VOLUME`` (``STOP_AREA`` x ``PRESSED``, 1.5 mm^3): a part pressed into its seat or turned into a face
+      meets; one turning or sliding on a surface it moves along shares the same volume and meets nothing, so
+      ``JointStops.riding`` stays empty here.
+    - **Near, in a turn** reads the radius of the closest point ``DistShapeShape`` gives, in place of each sample's.
+    - The gaps are exact: a contact's ``gap`` is a gap under its bound (the first face pair found under it), not the
+      least of the pair's."""
+
+    def __init__(self, shapes: list[Any]) -> None:
+        from OCP.BRepMesh import BRepMesh_IncrementalMesh
+        from OCP.TopAbs import TopAbs_FACE
+        from OCP.TopExp import TopExp_Explorer
+
+        self.shapes = shapes  # each part in its link's frame, mm, by part index
+        self.faces: list[int] = []  # each part's face count: the proximity query's sub-shape indices
+        for shape in shapes:
+            BRepMesh_IncrementalMesh(shape, DEFLECTION, False, 0.5, True)
+            count, explorer = 0, TopExp_Explorer(shape, TopAbs_FACE)
+            while explorer.More():
+                count += 1
+                explorer.Next()
+            self.faces.append(count)
+
+    @staticmethod
+    def of(description: Any) -> "_Exact | None":
+        """Each tested part's B-rep (``Description.shapes``) placed in its link's frame, in ``_tested`` order; None
+        where any has none."""
+        shapes = getattr(description, "shapes", None)
+        if shapes is None:
+            return None
+        found = []
+        for link in description.links:
+            for _name, _path, geometry in _tested(link):
+                shape = shapes(geometry.mesh)
+                # shortcut: one mesh-only (or scaled) part keeps the whole sweep on points; mix the two forms per
+                # pair when such a model runs out of memory.
+                if shape is None or float(geometry.scale) != 1.0:
+                    return None
+                placement = np.asarray(geometry.placement, dtype=float).copy()
+                placement[:3, 3] *= 1000.0
+                found.append(shape.Moved(_location(placement)))
+        return _Exact(found)
+
+    def placed(self, part: int, frame: np.ndarray) -> Any:
+        """A part where its link's ``frame`` (metres) puts it."""
+        at = np.asarray(frame, dtype=float).copy()
+        at[:3, 3] *= 1000.0
+        return self.shapes[part].Moved(_location(at))
+
+    @staticmethod
+    def box(shape: Any, pad: float) -> Any:
+        from OCP.BRepBndLib import BRepBndLib
+        from OCP.Bnd import Bnd_Box
+
+        found = Bnd_Box()
+        BRepBndLib.Add_s(shape, found, True)
+        found.Enlarge(pad)
+        return found
+
+    def gap(self, moving: Any, still: Any, pad: float, moving_part: int, still_part: int,
+            first: bool = False) -> tuple[float, np.ndarray | None]:
+        """The least exact distance, mm, between the face pairs of ``moving`` and ``still`` within ``pad`` of each
+        other, and its point on ``moving`` (mm); infinity and None where none is. ``first``: the first one under
+        ``pad``, where only whether the pair closes is asked."""
+        from OCP.BRepExtrema import BRepExtrema_DistShapeShape, BRepExtrema_ShapeProximity
+
+        proximity = BRepExtrema_ShapeProximity(moving, still, pad + 2 * DEFLECTION)
+        proximity.Perform()
+        if not proximity.IsDone():  # no face pair within the tolerance: none near (R11)
+            return math.inf, None
+        ones, others = proximity.OverlapSubShapes1(), proximity.OverlapSubShapes2()
+        near = [(face, self.box(face, pad)) for face in (proximity.GetSubShape1(index)
+                for index in range(self.faces[moving_part]) if ones.IsBound(index))]
+        held = [(face, self.box(face, 0.0)) for face in (proximity.GetSubShape2(index)
+                for index in range(self.faces[still_part]) if others.IsBound(index))]
+        least, at = math.inf, None
+        for face, reach in near:
+            for other, box in held:
+                if reach.IsOut(box):
+                    continue
+                measured = BRepExtrema_DistShapeShape()
+                measured.SetMultiThread(True)
+                measured.LoadS1(face)
+                measured.LoadS2(other)
+                measured.Perform()
+                if measured.IsDone() and measured.Value() < least:
+                    point = measured.PointOnShape1(1)
+                    least, at = float(measured.Value()), np.array([point.X(), point.Y(), point.Z()])
+                    if first and least < pad:
+                        return least, at
+        return least, at
+
+    def volume(self, first: Any, second: Any) -> float:
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+
+        found = GProp_GProps()
+        BRepGProp.VolumeProperties_s(BRepAlgoAPI_Common(first, second).Shape(), found)
+        return float(found.Mass())
+
+    def depth(self, moving: Any, still: Any) -> float:
+        """How deep ``moving`` lies in ``still``, mm, approximately: the farthest vertex of their common solid from
+        ``still``'s faces (see the class docstring)."""
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+        from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+        from OCP.TopAbs import TopAbs_FACE, TopAbs_VERTEX
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS_Compound
+
+        faces, builder = TopoDS_Compound(), BRep_Builder()
+        builder.MakeCompound(faces)
+        explorer = TopExp_Explorer(still, TopAbs_FACE)
+        while explorer.More():
+            builder.Add(faces, explorer.Current())
+            explorer.Next()
+        deepest, explorer = 0.0, TopExp_Explorer(BRepAlgoAPI_Common(moving, still).Shape(), TopAbs_VERTEX)
+        while explorer.More():
+            measured = BRepExtrema_DistShapeShape(explorer.Current(), faces)
+            if measured.IsDone():
+                deepest = max(deepest, float(measured.Value()))
+            explorer.Next()
+        return deepest
+
+
+class _Locked(Exception):
+    """A loop that cannot reach an opening (a dead point, or its parts' joints out of reach)."""
+
+
+class _Loop:
+    """A loop driven as one joint (the module's **Loops**): its **opening** is the turn of the link where its two
+    branches meet (the closing joint's child) against the link where they part, the sum of the turns of the joints
+    between them on the tree's branch, each signed by its axis against the first's. That holds for a planar loop (every
+    joint of it turning about parallel axes); any other loop is not swept, by ``why``. A pose is solved with MuJoCo
+    (MoP 075 R10): a body per link at its as-built frame, a hinge for each of the loop's joints (every other joint
+    held), the closing joint as two ``connect`` equalities on its axis, and the opening as a fixed tendon held by an
+    equality; contacts, limits and gravity off, the opening moved a degree at a time from as built and each degree
+    settled (``SETTLED``) before the next."""
+
+    def __init__(self, sweep: "_Sweep", closure: Any) -> None:
+        from cad.engine.description import Joint
+
+        self.sweep, self.closure, self.why = sweep, closure, ""
+        joints = sweep.description.joints
+        by_child = {joint.child: joint for joint in joints}
+
+        def up(link: str) -> list[Any]:
+            found = []
+            while link in by_child:
+                found.append(by_child[link])
+                link = by_child[link].parent
+            return found
+
+        parted = {closure.parent} | {joint.parent for joint in up(closure.parent)}
+        branch = []
+        for joint in up(closure.child):
+            branch.append(joint)
+            if joint.parent in parted:
+                break
+        self.branch = branch[::-1]  # from the link where the branches part to the closing joint's child
+        self.joints = [joint for joint in joints if joint.name in closure.loop]
+        rest = sweep.frames({})
+        axes = [(rest[joint.parent] @ np.asarray(joint.origin, dtype=float))[:3, 2] for joint in self.branch]
+        dots = [float(np.dot(axis, axes[0])) for axis in axes] if axes else []
+        if (not self.branch or closure.kind != "revolute"
+                or any(joint.kind not in ("revolute", "continuous") for joint in self.joints)
+                or any(abs(abs(dot) - 1.0) > 1e-6 for dot in dots)):
+            self.why = (f"its loop through {', '.join(closure.loop)} is not planar (joints turning about parallel "
+                        "axes): its opening is no one angle")
+        self.signs = [1.0 if dot > 0 else -1.0 for dot in dots]
+        top = self.branch[0].parent if self.branch else closure.parent
+        origin = self.branch[0].origin if self.branch else closure.origin
+        self.joint = Joint(closure.name, "revolute", top, closure.child, origin)
+        self.solved: dict[float, dict[str, float]] = {}
+        self.model: Any = None
+        self.at = 0.0  # the opening the solver stands at, radians
+
+    def _built(self) -> None:
+        try:
+            import mujoco
+        except ModuleNotFoundError as error:
+            raise ModuleNotFoundError("sweeping a loop solves its pose with MuJoCo, which this environment lacks: "
+                                      "install cad[mujoco]", name="mujoco") from error
+        description, rest = self.sweep.description, self.sweep.frames({})
+        spec = mujoco.MjSpec()
+        spec.option.gravity = [0.0, 0.0, 0.0]
+        spec.option.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_CONTACT) | int(mujoco.mjtDisableBit.mjDSBL_LIMIT)
+        bodies = {description.root.name: spec.worldbody}
+        mine = {joint.name for joint in self.joints}
+        for joint in description.joints:
+            parent = bodies.get(joint.parent)
+            if parent is None:
+                continue
+            relative = np.linalg.inv(rest[joint.parent]) @ rest[joint.child]
+            quat = np.zeros(4)
+            mujoco.mju_mat2Quat(quat, relative[:3, :3].ravel())
+            body = parent.add_body(name=joint.child, pos=relative[:3, 3], quat=quat, mass=1.0,
+                                   inertia=[1e-3, 1e-3, 1e-3])
+            if joint.name in mine:  # at zero the joint's frame is its child's: a hinge about the child's Z
+                body.add_joint(name=joint.name, type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, 0, 1], damping=[0.05, 0, 0])
+            bodies[joint.child] = body
+        origin, frame = np.asarray(self.closure.origin, dtype=float), np.asarray(self.closure.frame, dtype=float)
+        for along in (0.0, 0.01):  # two points on the closing joint's axis hold all but its turn
+            data = np.zeros(12)
+            data[0:3] = origin[:3, 3] + along * origin[:3, 2]
+            data[3:6] = frame[:3, 3] + along * frame[:3, 2]
+            spec.add_equality(type=mujoco.mjtEq.mjEQ_CONNECT, objtype=mujoco.mjtObj.mjOBJ_BODY,
+                              name1=self.closure.parent, name2=self.closure.child, data=data)
+        tendon = spec.add_tendon(name="opening")
+        for joint, sign in zip(self.branch, self.signs):
+            tendon.wrap_joint(joint.name, sign)
+        spec.add_equality(type=mujoco.mjtEq.mjEQ_TENDON, name1="opening")
+        self.mujoco, self.model = mujoco, spec.compile()
+        self.data = mujoco.MjData(self.model)
+        self.drive = self.model.neq - 1
+
+    def _settle(self, opening: float) -> None:
+        mujoco, model, data = self.mujoco, self.model, self.data
+        model.eq_data[self.drive][0] = opening
+        for _ in range(SETTLE_STEPS // 50):
+            for _ in range(50):
+                mujoco.mj_step(model, data)
+            if (not data.ne or float(np.abs(data.efc_pos[:data.ne]).max()) < SETTLED) and \
+                    float(np.abs(data.qvel).max()) < SETTLED:
+                self.at = opening
+                return
+        raise _Locked(f"its loop does not reach an opening of {math.degrees(opening):+.3g} deg (a dead point)")
+
+    def values(self, opening: float) -> dict[str, float]:
+        """The loop's joints' values, radians, at ``opening`` radians from as built."""
+        found = self.solved.get(opening)
+        if found is not None:
+            return found
+        if self.model is None:
+            self._built()
+        if self.at * opening < 0 or abs(opening) < abs(self.at):  # continuation from as built keeps the branch
+            self.mujoco.mj_resetData(self.model, self.data)
+            self.at = 0.0
+        count = max(1, int(math.ceil(abs(opening - self.at) / math.radians(1.0) - 1e-9)))
+        start = self.at
+        for k in range(1, count + 1):
+            self._settle(start + (opening - start) * k / count)
+        model, data = self.model, self.data
+        found = self.solved[opening] = {
+            joint.name: float(data.qpos[model.jnt_qposadr[model.joint(joint.name).id]]) for joint in self.joints}
+        return found

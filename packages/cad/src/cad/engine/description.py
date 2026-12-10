@@ -87,7 +87,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -287,6 +287,9 @@ class Description:
     closures: list[Closure] = field(default_factory=list)
     warnings: tuple[str, ...] = ()  # what the description could not carry, said once each
     zero: str | None = None  # the mechanism state every joint's zero is at; None for the as-built state
+    # A mesh key's B-rep in its prototype's frame (mm), or None for a mesh file's part: read when asked (``ranges``
+    # measures exact distances on it where its points would not fit in memory). Not part of the description's data.
+    shapes: Callable[[str], Any] | None = field(default=None, repr=False, compare=False)
 
     @property
     def root(self) -> Link:

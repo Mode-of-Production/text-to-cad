@@ -227,6 +227,7 @@ class _Describer:
         found = Description(self.structure["name"], links, joints, meshes, poses, closures, zero=self.zero)
         found.check()
         found.warnings = tuple(self.warnings)
+        found.shapes = self._shape
         return found
 
     def _link_name(self, parts: tuple[int, ...], fallback: str) -> str:
