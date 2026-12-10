@@ -281,3 +281,5 @@ def rig():
   `CAD_ENGINE_WORKER_CEILING_MB` (default: half the machine's memory) at two of the server's
   checks, half a minute apart, is stopped, and the build's error says so. The server reads
   the setting when it starts.
+- `CAD_RANGES_MEMORY_MB` (default 2048): the memory `cad model ranges` lets its samples take where no cgroup limit says.
+- `CAD_RANGES_EXACT_BUDGET_S` (default 600): the seconds one joint's exact-distance sweep may take. Both are read when the server starts.

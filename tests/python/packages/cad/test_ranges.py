@@ -713,6 +713,17 @@ class Ranges(unittest.TestCase):
         ranges.sweep(description, told=said.append)  # within the budget: points
         self.assertIn("sampling", said[0])
 
+    def test_the_memory_and_exact_budgets_are_read_from_the_environment_when_the_process_starts(self) -> None:
+        import subprocess
+        import sys
+
+        said = "from cad.engine import ranges; print(ranges.MEMORY_BUDGET_MB, ranges.EXACT_BUDGET)"
+        for given, expected in ((("512", "30"), "512.0 30.0"), (("", ""), "2048.0 600.0"), (("lots", "-1"), "2048.0 600.0")):
+            env = {**os.environ, "CAD_RANGES_MEMORY_MB": given[0], "CAD_RANGES_EXACT_BUDGET_S": given[1]}
+            with self.subTest(given):
+                out = subprocess.run([sys.executable, "-c", said], env=env, capture_output=True, text=True, check=True)
+                self.assertEqual(expected, out.stdout.strip())
+
     def test_a_four_bar_loop_is_driven_by_its_opening_and_solved_closed(self) -> None:
         import sys
 

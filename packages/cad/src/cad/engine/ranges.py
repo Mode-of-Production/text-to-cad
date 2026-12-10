@@ -146,6 +146,7 @@ reads or writes a file, and nothing changes the document.
 from __future__ import annotations
 
 import math
+import os
 import time
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -306,13 +307,27 @@ QUIET = 15.0
 RECALIBRATED = 10
 #: Bytes one surface sample costs through a sweep: 330-350 measured on a wall cabinet, 283 on a fan (MoP 075 R9, R8).
 POINT_BYTES = 350
-#: The memory, MB, the samples may take where the process has no cgroup limit to read: the sandbox pool's default cap.
-MEMORY_BUDGET_MB = 2048
+
+
+def _setting(name: str, default: float) -> float:
+    """A number from the environment, read when the process starts; unset, not a number or negative: ``default``
+    (as ``CAD_ENGINE_WORKER_CEILING_MB`` is read, ``worker.memory_ceiling_mb``)."""
+    given = os.environ.get(name, "").strip()
+    try:
+        value = float(given) if given else -1.0
+    except ValueError:
+        value = -1.0
+    return value if value >= 0 else default
+
+
+#: The memory, MB, the samples may take where the process has no cgroup limit to read: ``CAD_RANGES_MEMORY_MB``,
+#: by default 2 GiB.
+MEMORY_BUDGET_MB = _setting("CAD_RANGES_MEMORY_MB", 2048.0)
 #: Seconds one joint's exact-distance sweep (``_Exact``) may take; past it the sweep ends where it got to, said in
 #: ``why``. An estimate, not a measure: a fan head's 720 poses took 577 s and a cabinet door's 205 took 0.14 s (MoP 075
 #: R11); no worse model was measured.
-#: 600 s lets that fan finish (user decision, MoP 075, 2026-12-09).
-EXACT_BUDGET = 600.0
+#: 600 s lets that fan finish (user decision, MoP 075, 2026-12-09). ``CAD_RANGES_EXACT_BUDGET_S`` sets another.
+EXACT_BUDGET = _setting("CAD_RANGES_EXACT_BUDGET_S", 600.0)
 #: The proximity query's triangles' deflection, mm: it picks the face pairs the exact distance is measured on (R11).
 DEFLECTION = 0.1
 #: The common volume, mm^3, a pair touching as built must gain to meet on the exact path: ``STOP_AREA`` pushed
