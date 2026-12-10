@@ -311,7 +311,8 @@ MEMORY_BUDGET_MB = 2048
 #: Seconds one joint's exact-distance sweep (``_Exact``) may take; past it the sweep ends where it got to, said in
 #: ``why``. An estimate, not a measure: a fan head's 720 poses took 577 s and a cabinet door's 205 took 0.14 s (MoP 075
 #: R11); no worse model was measured.
-EXACT_BUDGET = 120.0
+#: 600 s lets that fan finish (user decision, MoP 075, 2026-12-09).
+EXACT_BUDGET = 600.0
 #: The proximity query's triangles' deflection, mm: it picks the face pairs the exact distance is measured on (R11).
 DEFLECTION = 0.1
 #: The common volume, mm^3, a pair touching as built must gain to meet on the exact path: ``STOP_AREA`` pushed
