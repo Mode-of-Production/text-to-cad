@@ -14,8 +14,8 @@ sub-assembly with no part the file draws has no node. A material per look: PBR m
 the paint's), metallic, roughness and emissive from the part's material, ``BLEND`` where
 the colour is not opaque (a transmissive look's fade is its PBR ``opacity`` alone: ``_alpha``), and
 the rest of the material's look through glTF's material
-extensions: ``KHR_materials_ior``, ``_transmission`` with ``_volume`` (its thickness the part's,
-the smallest extent of its box; its attenuation the material's transmission colour and depth),
+extensions: ``KHR_materials_ior``, ``_transmission`` with ``_volume`` (its thickness the look's own where it gives one,
+else the part's wall, twice its volume over its area: ``_thickness``; its attenuation the material's transmission colour and depth),
 ``_clearcoat``, ``_anisotropy`` (along a tangent the mesh carries for it: ``tangents``) and
 ``_emissive_strength``, each where the look is not glTF's default; a part without a material
 is a matte one of its colour. A
@@ -281,7 +281,7 @@ def _material(rgba: tuple, given: dict[str, Any] | None, thickness: float, embed
     entry["alphaMode"] = "BLEND" if alpha < 1.0 else "OPAQUE"
     if pbr.values.transmission:
         volume = entry.setdefault("extensions", {}).setdefault("KHR_materials_volume", {})
-        volume["thicknessFactor"] = thickness
+        volume.setdefault("thicknessFactor", thickness)  # a thickness the look gives stays
     return entry
 
 
@@ -308,9 +308,16 @@ draws no transmission draws this alpha's preview (``formats/gltf.py``'s ``previe
 
 
 def _thickness(mesh: Any) -> float:
-    """A part's thickness for its volume: the smallest extent of its box, in its millimetres."""
-    points = np.asarray(mesh.positions, dtype=np.float32).reshape(-1, 3)
-    return float(np.min(points.max(axis=0) - points.min(axis=0))) if len(points) else 0.0
+    """A part's thickness for its volume, in its millimetres: twice its volume over its surface area,
+    which is the wall of a thin shell, tube or pane (a hollow glass shade is as thick as its wall, not as its
+    box) and a third of a cube's side. An open surface (no volume) is 0, glTF's thin-walled volume."""
+    if not len(mesh.indices):
+        return 0.0
+    corners = np.asarray(mesh.positions, np.float64)[np.asarray(mesh.indices, np.int64)].reshape(-1, 3, 3)
+    crossed = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    area = float(np.linalg.norm(crossed, axis=1).sum()) / 2.0
+    volume = abs(float(np.einsum("ij,ij->", corners[:, 0], crossed))) / 6.0
+    return 2.0 * volume / area if area > 0.0 else 0.0
 
 
 def tangents(normals: Any) -> np.ndarray:
