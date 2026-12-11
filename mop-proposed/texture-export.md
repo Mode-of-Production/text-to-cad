@@ -49,3 +49,10 @@ Test evidence: red before the fix, green after, and a mutation (UVs skipped agai
 
 - The `uv.py` orientation rule (up = +Z) assumes a Z-up model. A Y-up host may want a parameter.
 - Repeat and rotation stay out of the UVs and live in `KHR_texture_transform`, so a viewer without the extension shows one tile.
+
+## Known limit: color factor of a textured look
+
+build123d's material setter writes the preview color (pbr color times the color-map mean) into `part.color`.
+A GLB multiplies the map by `baseColorFactor`, so the exporter must not use that value. It separates the preview from a color the model set by value equality (`_own_color` in `export/mesh.py`) and writes the look's own color (white when the look has no tint).
+Limit: a model that re-sets `part.color` to exactly the preview value after the material is replaced reads as the preview and gets the look's own color.
+Fix lives on branch `mop/078-texture-on-ranges` (the rebased line). A cause fix would mark the setter's color as derived in build123d.
