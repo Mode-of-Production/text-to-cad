@@ -700,7 +700,8 @@ class Prepared:
 
                 for index in view.used():
                     prototype = view.prototypes[index]
-                    if prototype.get("untextured"):
+                    # a GLB draws a part's texture maps wherever it meshes the part (``glb.rendered``)
+                    if prototype.get("untextured") and not (kind == "glb" and prototype["key"] in view.source.shapes):
                         told(f"{path.name}: " + untextured_said(prototype.get("name") or prototype["key"],
                                                                 prototype["untextured"], "written"))
         return size

@@ -245,7 +245,7 @@ class MaterialsTest(unittest.TestCase):
         self.assertEqual(coloured.prototypes[0].color, linear("#ff0000"))
         self.assertEqual(coloured.prototypes[0].material.material.density, metals.copper().material.density)
 
-    def test_texture_maps_kept_in_the_xbf_are_drawn_as_the_scalar_look_and_named(self):
+    def test_texture_maps_kept_in_the_xbf_are_written_by_a_glb_and_named_by_the_renderers_that_leave_them_out(self):
         material = copy.deepcopy(FULL)
         material.pbr.texture_repeat = (2, 3)
         material.pbr.texture_rotation = 27
@@ -266,8 +266,8 @@ class MaterialsTest(unittest.TestCase):
         plain.label = "plain"
         loaded = self.roundtrip(bd.Compound(children=[board, plain], label="pair"))
         self.assertEqual(loaded.prototypes[0].material.pbr.to_dict(), material.pbr.to_dict(), "the xbf keeps them whole")
-        # Not drawn yet (a mesh has no UVs): every renderer draws the scalar look, and the structure
-        # names what each leaves out, once, from the materials.
+        # The viewer's scene and a still draw the scalar look, and the structure names what they leave out,
+        # once, from the materials; a GLB writes the maps (``test_texture_export``).
         prototypes = {p["name"]: p for p in loaded.structure()["prototypes"]}
         name = material.material.name
         self.assertEqual(prototypes["board"]["untextured"], {name: ["color"]})
@@ -278,17 +278,17 @@ class MaterialsTest(unittest.TestCase):
         self.assertEqual((drawn["metallic"], drawn["ior"]), (0.3, 1.45), "the still: its scalar look")
         told: list[str] = []
         export.translate(export.Source.read(self.folder / "test.xbf"), "glb", self.folder / "test.glb", told=told.append)
-        self.assertEqual(told, [f"test.glb: board: {name}'s color map not written: textures are not drawn yet, "
-                                "so the part wears its material's scalar look"])
+        self.assertEqual(told, [], "a GLB writes the maps, so it names none left out")
         data = (self.folder / "test.glb").read_bytes()
         gltf = json.loads(data[20:20 + int.from_bytes(data[12:16], "little")])
-        self.assertFalse({"images", "textures", "samplers"} & set(gltf), "no image in the file")
+        self.assertEqual(len(gltf["images"]), 1, "the colour map's image is in the file")
         # A GLB's material is named by its look, which is what tells two looks of one grade apart and what a
         # render restyles by; the physical material's name rides beside it (``extras.cad.material``).
         written = {m["extras"]["cad"]["material"]: m for m in gltf["materials"]}
         self.assertEqual({grade: m["name"] for grade, m in written.items()},
                          {name: material.pbr.name, metals.copper().material.name: metals.copper().pbr.name})
-        self.assertNotIn("baseColorTexture", written[name]["pbrMetallicRoughness"])
+        self.assertIn("baseColorTexture", written[name]["pbrMetallicRoughness"])
+        self.assertNotIn("baseColorTexture", written[metals.copper().material.name]["pbrMetallicRoughness"])
         self.assertEqual([written[name]["pbrMetallicRoughness"][key] for key in ("metallicFactor", "roughnessFactor")],
                          [0.3, 0.6], "the GLB: its scalar factors")
 
