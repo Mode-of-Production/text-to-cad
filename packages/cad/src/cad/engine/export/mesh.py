@@ -22,7 +22,7 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["groups", "look_of", "meshes", "placed_points", "shaded"]
+__all__ = ["groups", "look_of", "meshes", "placed_points", "shaded", "with_uvs"]
 
 DEFAULT_COLOR = (0.8, 0.8, 0.8, 1.0)
 
@@ -51,6 +51,17 @@ def meshes(view: Any) -> dict[int, Any]:
             MESHES.put(key, data, made.unmeshed)
         found[index] = Mesh.from_bytes(data)
     return found
+
+
+def with_uvs(view: Any, index: int, mesh: Any) -> Any:
+    """``mesh`` of a prototype whose materials carry texture maps (``untextured``), meshed again with its
+    UVs (the cache holds none) at the same tolerance; any other mesh, or one with no shape to mesh, as it is."""
+    key = view.prototypes[index]["key"]
+    if not view.prototypes[index].get("untextured") or not mesh.triangles or key not in view.source.shapes:
+        return mesh
+    from cad.engine.mesh import mesh_shape
+
+    return mesh_shape(view.source.shape_data(key), parallel=True, tolerance=view.tolerance, angle=view.angle, uvs=True)
 
 
 def shaded(mesh: Any) -> Any:

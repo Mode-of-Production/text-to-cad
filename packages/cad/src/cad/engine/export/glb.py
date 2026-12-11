@@ -47,6 +47,7 @@ written once however many nodes it carries.
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import struct
@@ -56,7 +57,8 @@ from typing import Any
 import numpy as np
 
 from cad import mop_xbf
-from cad.engine.export.mesh import groups, meshes, placed_points, shaded
+from cad.engine import uv
+from cad.engine.export.mesh import groups, meshes, placed_points, shaded, with_uvs
 from cad.engine.export.motion import Target, quaternion
 
 __all__ = ["rendered", "write"]
@@ -79,7 +81,7 @@ def write(view: Any, path: Path) -> None:
 def rendered(view: Any) -> Any:
     """The view's GLB made, nothing written (``Kind.render``: a motion that does not settle is refused
     here, before any file of the export is written): what writes it at a path."""
-    held = {index: shaded(mesh) for index, mesh in meshes(view).items()}
+    held = {index: shaded(with_uvs(view, index, mesh)) for index, mesh in meshes(view).items()}
     blob = bytearray()
     views: list[dict] = []
     accessors: list[dict] = []
@@ -104,14 +106,37 @@ def rendered(view: Any) -> Any:
     material_at: dict[tuple, int] = {}
     used: set[str] = set()
 
-    def material(look: tuple, thickness: float) -> int:
+    images: list[dict] = []
+    textures: list[dict] = []
+    samplers: list[dict] = []
+
+    def embed(doc: dict) -> int:
+        """A material's own glTF (``PbrProperties.to_gltf``): its images (into the file's binary chunk), samplers
+        and textures added after the file's; returns the textures' offset, which its texture infos add."""
+        for image in doc["images"]:
+            data = base64.b64decode(image["uri"].split(",", 1)[1])
+            while len(blob) % 4:
+                blob.append(0)
+            views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data)})
+            blob.extend(data)
+            images.append({"bufferView": len(views) - 1, "mimeType": image["mimeType"], "name": image.get("name")})
+        offsets = len(textures), len(images) - len(doc["images"]), len(samplers)
+        samplers.extend(doc["samplers"])
+        textures.extend({**texture, "sampler": texture["sampler"] + offsets[2],
+                         "source": texture["source"] + offsets[1]} for texture in doc["textures"])
+        used.update(doc.get("extensionsUsed", []))
+        return offsets[0]
+
+    def material(look: tuple, thickness: float, drawn: bool) -> int:
         rgba, held = look
         given = json.loads(held) if held is not None else None
-        # A transmissive look's volume is as thick as the part it is on (``KHR_materials_volume``).
-        key = (look, thickness if given is not None and given["pbr"]["values"].get("transmission") else None)
+        # A transmissive look's volume is as thick as the part it is on (``KHR_materials_volume``); a look
+        # with texture maps is a material of its own where its mesh has UVs to draw them by.
+        textured = drawn and given is not None and bool(given["pbr"].get("textures"))
+        key = (look, thickness if given is not None and given["pbr"]["values"].get("transmission") else None, textured)
         found = material_at.get(key)
         if found is None:
-            entry = _material(rgba, given, thickness)
+            entry = _material(rgba, given, thickness, embed if textured else None)
             used.update(entry.get("extensions", {}))
             materials.append(entry)
             found = material_at[key] = len(materials) - 1
@@ -150,6 +175,17 @@ def rendered(view: Any) -> Any:
         positions, normals, spans = shared[index]
         looks = groups(mesh, prototype, color)
         attributes = {"POSITION": positions, "NORMAL": normals}
+
+        def texcoord(look: tuple) -> int | None:
+            """The accessor of the UVs a look's texture maps are drawn by (its material's ``normalizeUvs``)."""
+            if mesh.uvs is None or look[1] is None or not json.loads(look[1])["pbr"].get("textures"):
+                return None
+            normalize = bool(json.loads(look[1])["pbr"].get("normalizeUvs", True))
+            if ("uv", normalize) not in spans:
+                found = uv.normalized(mesh.uvs, mesh.indices, mesh.faces) if normalize else mesh.uvs
+                spans["uv", normalize] = add(np.ascontiguousarray(found, "<f4"), 34962, "VEC2", 5126)
+            return spans["uv", normalize]
+
         if any(look[1] is not None and json.loads(look[1])["pbr"]["values"].get("anisotropy") for look, _ in looks):
             # An anisotropic look runs along the mesh's tangents, which nothing else gives it.
             if "tangents" not in spans:
@@ -166,8 +202,9 @@ def rendered(view: Any) -> Any:
             if accessor is None:
                 accessor = spans[span] = add(np.ascontiguousarray(indices, "<u2" if narrow else "<u4"), 34963,
                                              "SCALAR", 5123 if narrow else 5125)
-            primitives.append({"attributes": dict(attributes), "indices": accessor,
-                               "material": material(look, thickness)})
+            coordinate = texcoord(look)
+            primitives.append({"attributes": {**attributes, **({} if coordinate is None else {"TEXCOORD_0": coordinate})},
+                               "indices": accessor, "material": material(look, thickness, coordinate is not None)})
         gltf_meshes.append({"name": prototype["name"], "primitives": primitives})
         found = mesh_at[key] = len(gltf_meshes) - 1
         return found
@@ -194,6 +231,8 @@ def rendered(view: Any) -> Any:
                 "scenes": [{"name": view.name, "nodes": [0]}], "nodes": nodes, "meshes": gltf_meshes,
                 "materials": materials, "accessors": accessors, "bufferViews": views,
                 "buffers": [{"byteLength": len(blob)}]}
+    if textures:
+        document.update(images=images, samplers=samplers, textures=textures)
     if animations:
         document["animations"] = animations
     if used:
@@ -214,21 +253,25 @@ def rendered(view: Any) -> Any:
     return land
 
 
-def _material(rgba: tuple, given: dict[str, Any] | None, thickness: float) -> dict[str, Any]:
+def _material(rgba: tuple, given: dict[str, Any] | None, thickness: float, embed: Any = None) -> dict[str, Any]:
     """A look as a glTF material: PBR metallic-roughness and an extension for each part of the
     look past it (``materials``' table), each written only where it is not glTF's default. Its
-    scalar look alone: a texture map needs UVs the mesh has none of, so the file has no image and the
-    export names what it left out (``untextured``, ``export.translate``)."""
+    scalar look alone, unless ``embed`` is given (the mesh has UVs): then its texture maps too, their images
+    through ``embed`` and their repeat and rotation as ``KHR_texture_transform``. A mesh with no UVs leaves
+    its maps out and the export names them (``untextured``, ``export.translate``)."""
     if given is None:
         return {"pbrMetallicRoughness": {"baseColorFactor": list(rgba), "metallicFactor": 0.0,
                                          "roughnessFactor": 0.6},
                 "doubleSided": False, "alphaMode": "BLEND" if rgba[3] < 1.0 else "OPAQUE"}
     from cad.engine.document import pbr_from_json, scalar_pbr
 
-    pbr = pbr_from_json(scalar_pbr(given["pbr"]))
+    pbr = pbr_from_json(given["pbr"] if embed is not None else scalar_pbr(given["pbr"]))
     pbr = pbr.override(metalness=0.0 if pbr.values.metalness is None else pbr.values.metalness,
                        roughness=0.5 if pbr.values.roughness is None else pbr.values.roughness)
-    entry = json.loads(pbr.to_gltf().to_json())["materials"][0]
+    doc = json.loads(pbr.to_gltf().to_json())
+    entry = doc["materials"][0]
+    if embed is not None:
+        _shift(entry, embed(doc))
     # Named by its look (``frame_black``), which is what tells two looks of one physical material apart and
     # what a render script restyles by; the physical material's own name (``Alu_G7075_T6``) rides beside it.
     entry["name"] = str(given["pbr"].get("name") or given["material"]["name"])
@@ -240,6 +283,15 @@ def _material(rgba: tuple, given: dict[str, Any] | None, thickness: float) -> di
         volume = entry.setdefault("extensions", {}).setdefault("KHR_materials_volume", {})
         volume["thicknessFactor"] = thickness
     return entry
+
+
+def _shift(node: Any, offset: int) -> None:
+    """Every texture info in ``node`` (a key ending ``Texture``, holding an ``index``) moved by ``offset``."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key.endswith("Texture") and isinstance(value, dict) and "index" in value:
+                value["index"] += offset
+            _shift(value, offset)
 
 
 def _alpha(rgba: tuple, values: Any) -> float:
