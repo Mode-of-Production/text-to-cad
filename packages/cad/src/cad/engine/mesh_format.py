@@ -41,6 +41,7 @@ class Mesh:
     linear: float = 0.0
     angular: float = 0.0
     unmeshed: dict[int, str] = field(default_factory=dict)  # face ordinal: its BRepCheck verdict
+    uvs: np.ndarray | None = None  # (V, 2) float32, ``cad.engine.uv.metric``: only where asked (``mesh_shape(uvs=True)``), never sent
 
     @property
     def triangles(self) -> int:

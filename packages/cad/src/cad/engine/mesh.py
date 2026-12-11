@@ -98,6 +98,7 @@ from cad.engine.kernel.bounds import box_limits, optimal_box
 # BRepMesh_Status bits, as the mesher's GetStatusFlags reports them.
 _MESH_FLAGS = ((1, "Failure"), (2, "ReMesh"), (4, "SelfIntersectingWire"), (8, "UserBreak"))
 
+from cad.engine.uv import metric
 from cad.engine.mesh_format import (ANGULAR, BOUNDARY, CLASS_NAMES, DEVIATION, FEATURE, HEADER, MAGIC, NONMANIFOLD, SEAM, TANGENT, TESSELLATION, VERSION, Mesh)
 
 
@@ -198,12 +199,13 @@ def read_shape(data: bytes) -> Any:
 
 
 def mesh_shape(shape: Any, *, parallel: bool = True, tolerance: float | None = None,
-               angle: float | None = None) -> Mesh:
+               angle: float | None = None, uvs: bool = False) -> Mesh:
     """Mesh one part (a shape, or its ``shape_bytes``) at its own frame: its location is not
     applied. ``parallel`` is the kernel's face parallelism; it does not change the result.
     ``tolerance`` is an export's own ceiling on the linear deflection, in millimetres: the finer of it
     and the part's quarter per cent (``deflection``). ``angle`` is its own ceiling on the angular
-    deflection, in degrees: the finer of it and ``ANGULAR``."""
+    deflection, in degrees: the finer of it and ``ANGULAR``. ``uvs`` keeps each face's surface
+    parameters as ``Mesh.uvs`` (``cad.engine.uv``): a texture's coordinates."""
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.IMeshTools import IMeshTools_Parameters
 
@@ -216,7 +218,7 @@ def mesh_shape(shape: Any, *, parallel: bool = True, tolerance: float | None = N
     parameters.ForceFaceDeflection = tolerance is not None
     mesher = BRepMesh_IncrementalMesh(local, parameters)
     flags = mesher.GetStatusFlags()
-    mesh = _extract(local, ", ".join(name for bit, name in _MESH_FLAGS if flags & bit) or "no status")
+    mesh = _extract(local, ", ".join(name for bit, name in _MESH_FLAGS if flags & bit) or "no status", uvs)
     mesh.linear, mesh.angular = linear, angular
     return mesh
 
@@ -628,6 +630,7 @@ class _Face:
     triangulation: int  # its index among the distinct triangulations, -1 for none
     transform: np.ndarray | None  # 3x4, or None at the identity
     reversed: bool
+    kind: str | None = None  # its surface (``uv.metric``'s kinds) where UVs are asked, else None
 
 
 def _transform(location: Any) -> np.ndarray | None:
@@ -637,7 +640,7 @@ def _transform(location: Any) -> np.ndarray | None:
     return np.array([[value(row, column) for column in (1, 2, 3, 4)] for row in (1, 2, 3)])
 
 
-def _extract(shape: Any, mesher_status: str = "no status") -> Mesh:
+def _extract(shape: Any, mesher_status: str = "no status", uvs: bool = False) -> Mesh:
     from OCP.BinTools import BinTools, BinTools_FormatVersion_VERSION_4
     from OCP.BRep import BRep_Builder, BRep_Tool
     from OCP.BRepLib import BRepLib, BRepLib_ToolTriangulatedShape
@@ -674,7 +677,8 @@ def _extract(shape: Any, mesher_status: str = "no status") -> Mesh:
             bare = TopoDS_Face()
             builder.MakeFace(bare, triangulation)
             builder.Add(holder, bare)
-        face_rows.append(_Face(ordinal, index, _transform(location), face.Orientation() == TopAbs_REVERSED))
+        face_rows.append(_Face(ordinal, index, _transform(location), face.Orientation() == TopAbs_REVERSED,
+                               _surface_kind(face) if uvs else None))
         by_face[tshape] = index
 
     BRepLib.EncodeRegularity_s(shape, 1e-3)  # the copy's own edges: continuity for the classes
@@ -774,7 +778,9 @@ def _read_dump(data: bytes, expected: int, expected_polygons: int) -> tuple[list
             at += 18  # the counts, the two flags, the deflection
             points = np.frombuffer(data, "<f8", 3 * nodes, at).reshape(-1, 3)
             at += 24 * nodes
+            parameters = None
             if has_uv:
+                parameters = np.frombuffer(data, "<f8", 2 * nodes, at).reshape(-1, 2)
                 at += 16 * nodes
             corners = np.frombuffer(data, "<i4", 3 * triangles, at).reshape(-1, 3)
             at += 12 * triangles
@@ -782,7 +788,7 @@ def _read_dump(data: bytes, expected: int, expected_polygons: int) -> tuple[list
             if has_normals:
                 normals = np.frombuffer(data, "<f4", 3 * nodes, at).reshape(-1, 3)
                 at += 12 * nodes
-            triangulations.append((points, corners, normals))
+            triangulations.append((points, corners, normals, parameters))
         if not data.startswith(b"\nTShapes ", at):
             return None
         return triangulations, polygons
@@ -802,10 +808,24 @@ def _read_accessors(held: list, polygons: list) -> tuple[list, list]:
         if triangulation.HasNormals():
             normals = np.array([(lambda d: (d.X(), d.Y(), d.Z()))(triangulation.Normal(i))
                                 for i in range(1, nodes + 1)], dtype=np.float32).reshape(-1, 3)
-        triangulations.append((points, corners, normals))
+        parameters = None
+        if triangulation.HasUVNodes():
+            parameters = np.array([(lambda d: (d.X(), d.Y()))(triangulation.UVNode(i)) for i in range(1, nodes + 1)],
+                                  dtype=float).reshape(-1, 2)
+        triangulations.append((points, corners, normals, parameters))
     found = [np.array([polygon.Node(i) for i in range(1, polygon.NbNodes() + 1)], dtype=np.int32)
              for polygon in polygons]
     return triangulations, found
+
+
+def _surface_kind(face: Any) -> str:
+    """A face's surface as ``uv.metric`` names it."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Sphere, GeomAbs_Torus
+
+    found = BRepAdaptor_Surface(face).GetType()
+    return {GeomAbs_Plane: "plane", GeomAbs_Cylinder: "cylinder", GeomAbs_Cone: "cone", GeomAbs_Sphere: "sphere",
+            GeomAbs_Torus: "torus"}.get(found, "other")
 
 
 def _assemble(face_rows: list[_Face], edge_rows: list, polygon_list: list, triangulations: list,
@@ -815,16 +835,19 @@ def _assemble(face_rows: list[_Face], edge_rows: list, polygon_list: list, trian
     face_table = np.zeros((len(face_rows), 3), dtype=np.uint32)
     face_table[:, 0] = [face.ordinal for face in face_rows]
     meshed = [(row, face) for row, face in enumerate(face_rows) if face.triangulation >= 0]
-    points_list, corners_list, normals_list = [], [], []
+    points_list, corners_list, normals_list, uv_list = [], [], [], []
     node_counts, triangle_counts, stored_flags, reversed_flags = [], [], [], []
     for _row, face in meshed:
-        points, corners, stored = triangulations[face.triangulation]
+        points, corners, stored, parameters = triangulations[face.triangulation]
         has = stored is not None and len(stored) == len(points)
         normals = stored if has else np.zeros((len(points), 3), dtype=np.float32)
         if face.transform is not None:
             points = points @ face.transform[:, :3].T + face.transform[:, 3]
             normals = normals @ face.transform[:, :3].T
         points_list.append(points)
+        if face.kind is not None:
+            # A face the kernel gave no UV nodes leaves the part without UVs: zeros would draw a texture wrongly.
+            uv_list.append(None if parameters is None else metric(face.kind, parameters))
         corners_list.append(corners)
         normals_list.append(normals)
         node_counts.append(len(points))
@@ -873,7 +896,7 @@ def _assemble(face_rows: list[_Face], edge_rows: list, polygon_list: list, trian
             edge_table[row] = (ordinal, point_base, 0, kind)
             continue
         polygon = polygons[index]
-        points, _corners, _normals = triangulations[polygon_list[index][1]]
+        points = triangulations[polygon_list[index][1]][0]
         line = points[polygon.astype(np.int64) - 1]
         if transform is not None:
             line = line @ transform[:, :3].T + transform[:, 3]
@@ -884,4 +907,7 @@ def _assemble(face_rows: list[_Face], edge_rows: list, polygon_list: list, trian
     def joined(items: list, width: int, dtype: Any) -> np.ndarray:
         return np.concatenate(items) if items else np.zeros((0, width) if width > 1 else 0, dtype=dtype)
 
-    return Mesh(positions32, normals32, indices, face_table, edge_table, joined(lines, 3, np.float32), vertices)
+    mesh = Mesh(positions32, normals32, indices, face_table, edge_table, joined(lines, 3, np.float32), vertices)
+    if any(face.kind is not None for face in face_rows) and all(u is not None for u in uv_list):
+        mesh.uvs = joined(uv_list, 2, np.float32).astype(np.float32)
+    return mesh
