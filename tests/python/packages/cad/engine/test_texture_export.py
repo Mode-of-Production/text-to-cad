@@ -89,7 +89,8 @@ class TextureExportTest(unittest.TestCase):
         self.assertEqual(TABLE["repeatBy"], "KHR_texture_transform")
         for case in (c for c in TABLE["cases"] if c["kind"] == "uv"):
             with self.subTest(case["id"]):
-                found = uv.metric(case["face"], np.array(case["uv"]))
+                found = (uv.planar(case["points"], case["normal"]) if case["face"] == "plane"
+                         else uv.metric(case["face"], np.array(case["uv"])))
                 if case["normalize"]:
                     count = len(found)
                     found = uv.normalized(found, np.arange(count), np.array([[1, 0, count]]))
@@ -120,6 +121,22 @@ class TextureExportTest(unittest.TestCase):
                 self.assertGreaterEqual(found.min(), -1e-6)
                 self.assertLessEqual(found.max(), 1 + 1e-6)
             self.assertAlmostEqual(float(found[:, 0].max()), 1.0, places=5, msg="its seam closes at 1")
+
+    def test_a_box_s_top_face_has_the_image_s_top_edge_at_its_far_side(self):
+        shape = bd.Box(20, 10, 4)
+        shape.material = _material(["color"], normalize=False)
+        gltf, blob = self.export(shape)
+
+        def read(name, width):
+            accessor = gltf["accessors"][gltf["meshes"][0]["primitives"][0]["attributes"][name]]
+            view = gltf["bufferViews"][accessor["bufferView"]]
+            return np.frombuffer(blob, "<f4", accessor["count"] * width, view["byteOffset"]).reshape(-1, width)
+
+        positions, uvs = read("POSITION", 3), read("TEXCOORD_0", 2)
+        top = positions[:, 2] > 1.9
+        top &= np.abs(read("NORMAL", 3)[:, 2] - 1) < 1e-3
+        far, near = uvs[top & (positions[:, 1] > 4.9)], uvs[top & (positions[:, 1] < -4.9)]
+        self.assertLess(far[:, 1].max(), near[:, 1].min(), "V runs down the image: the far edge is its top")
 
     def test_a_part_with_no_texture_is_written_as_before(self):
         shape = bd.Box(20, 10, 4)

@@ -98,7 +98,7 @@ from cad.engine.kernel.bounds import box_limits, optimal_box
 # BRepMesh_Status bits, as the mesher's GetStatusFlags reports them.
 _MESH_FLAGS = ((1, "Failure"), (2, "ReMesh"), (4, "SelfIntersectingWire"), (8, "UserBreak"))
 
-from cad.engine.uv import metric
+from cad.engine.uv import metric, planar
 from cad.engine.mesh_format import (ANGULAR, BOUNDARY, CLASS_NAMES, DEVIATION, FEATURE, HEADER, MAGIC, NONMANIFOLD, SEAM, TANGENT, TESSELLATION, VERSION, Mesh)
 
 
@@ -910,4 +910,9 @@ def _assemble(face_rows: list[_Face], edge_rows: list, polygon_list: list, trian
     mesh = Mesh(positions32, normals32, indices, face_table, edge_table, joined(lines, 3, np.float32), vertices)
     if any(face.kind is not None for face in face_rows) and all(u is not None for u in uv_list):
         mesh.uvs = joined(uv_list, 2, np.float32).astype(np.float32)
+        at = 0
+        for (_row, face), count in zip(meshed, node_counts):
+            if face.kind == "plane":
+                mesh.uvs[at:at + count] = planar(positions32[at:at + count], normals32[at:at + count].mean(axis=0))
+            at += count
     return mesh

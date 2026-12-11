@@ -15,23 +15,38 @@ import math
 
 import numpy as np
 
-__all__ = ["effective", "metric", "normalized"]
+__all__ = ["effective", "metric", "normalized", "planar"]
 
 TWO_PI = 2.0 * math.pi
 MM = 0.001
 
 
+def planar(points: np.ndarray, normal: np.ndarray) -> np.ndarray:
+    """A plane face's UVs from where it stands, not from the kernel's arbitrary axes: the image's top edge
+    on the face's up side -- the document's +Z, or on a horizontal face its +Y (far) -- and its right
+    (up x normal) on the viewer's right, in metres. glTF's V runs down the image, so ``v = -up``."""
+    normal = np.asarray(normal, dtype=np.float64)
+    normal = normal / np.linalg.norm(normal)
+    up = np.array([0.0, 0.0, 1.0]) - normal * normal[2]
+    if np.linalg.norm(up) < 1e-6:
+        up = np.array([0.0, 1.0, 0.0]) - normal * normal[1]
+    up /= np.linalg.norm(up)
+    right = np.cross(up, normal)
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    return np.stack([points @ right, -(points @ up)], axis=1) * MM
+
+
 def metric(kind: str, uv: np.ndarray) -> np.ndarray:
-    """A face's kernel UVs (``kind`` its surface: plane, cylinder, cone, sphere, torus, other) on the
-    metric scale; a surface of another kind keeps its own parameters."""
+    """A curved face's kernel UVs (``kind`` its surface: cylinder, cone, sphere, torus, other) on the
+    metric scale, V negated for glTF (``planar``); a surface of another kind keeps its own parameters.
+    A plane's come from ``planar``."""
     uv = np.asarray(uv, dtype=np.float64).reshape(-1, 2)
-    if kind == "plane":
-        return uv * MM
     out = uv.copy()
+    out[:, 1] = -uv[:, 1]
     if kind in ("cylinder", "cone", "sphere", "torus"):
         out[:, 0] = uv[:, 0] / TWO_PI
-        out[:, 1] = {"cylinder": uv[:, 1] * MM, "cone": uv[:, 1] * MM,
-                     "sphere": (uv[:, 1] + math.pi / 2) / math.pi, "torus": uv[:, 1] / TWO_PI}[kind]
+        out[:, 1] = -{"cylinder": uv[:, 1] * MM, "cone": uv[:, 1] * MM,
+                      "sphere": (uv[:, 1] + math.pi / 2) / math.pi, "torus": uv[:, 1] / TWO_PI}[kind]
     return out
 
 

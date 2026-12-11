@@ -1,19 +1,336 @@
 {
-  "about": "The rules of a GLB's texture export, one row per case (contracts/texture-export.md of the MoP feature 078). Reference: uv.py. 'glb' rows export a box wearing a material of these maps and read the file; 'uv' rows run uv.py.",
-  "repeatBy": "KHR_texture_transform",
-  "cases": [
-    {"id": "untextured", "kind": "glb", "maps": [], "expect": {"texcoord": false, "images": 0, "slots": []}},
-    {"id": "color-on-plane", "kind": "glb", "maps": ["color"], "expect": {"texcoord": true, "images": 1, "slots": ["baseColorTexture"]}},
-    {"id": "color-normal-roughness", "kind": "glb", "maps": ["color", "normal", "roughness"],
-     "expect": {"texcoord": true, "images": 3, "slots": ["baseColorTexture", "metallicRoughnessTexture", "normalTexture"]}},
-    {"id": "repeat-2-3", "kind": "glb", "maps": ["color"], "repeat": [2, 3], "expect": {"transform": {"scale": [2, 3]}}},
-    {"id": "rotation-90", "kind": "glb", "maps": ["color"], "rotation": 90, "expect": {"transform": {"rotation": 1.5707963267948966}}},
-    {"id": "normalize-true", "kind": "uv", "face": "plane", "normalize": true, "repeat": null,
-     "uv": [[0, 0], [500, 0], [500, 200], [0, 200]], "expect": [[0, 0], [1, 0], [1, 1], [0, 1]]},
-    {"id": "normalize-false", "kind": "uv", "face": "plane", "normalize": false, "repeat": [2, 3],
-     "uv": [[0, 0], [500, 0], [500, 200], [0, 200]], "expect": [[0, 0], [1, 0], [1, 0.6], [0, 0.6]]},
-    {"id": "cylinder-seam", "kind": "uv", "face": "cylinder", "normalize": false, "repeat": null,
-     "uv": [[0, 0], [3.141592653589793, 0], [6.283185307179586, 0], [6.283185307179586, 100]],
-     "expect": [[0, 0], [0.5, 0], [1, 0], [1, 0.1]]}
-  ]
+ "about": "The rules of a GLB's texture export, one row per case (contracts/texture-export.md of the MoP feature 078). Reference: uv.py. 'glb' rows export a box wearing a material of these maps and read the file; 'uv' rows run uv.py.",
+ "repeatBy": "KHR_texture_transform",
+ "cases": [
+  {
+   "id": "untextured",
+   "kind": "glb",
+   "maps": [],
+   "expect": {
+    "texcoord": false,
+    "images": 0,
+    "slots": []
+   }
+  },
+  {
+   "id": "color-on-plane",
+   "kind": "glb",
+   "maps": [
+    "color"
+   ],
+   "expect": {
+    "texcoord": true,
+    "images": 1,
+    "slots": [
+     "baseColorTexture"
+    ]
+   }
+  },
+  {
+   "id": "color-normal-roughness",
+   "kind": "glb",
+   "maps": [
+    "color",
+    "normal",
+    "roughness"
+   ],
+   "expect": {
+    "texcoord": true,
+    "images": 3,
+    "slots": [
+     "baseColorTexture",
+     "metallicRoughnessTexture",
+     "normalTexture"
+    ]
+   }
+  },
+  {
+   "id": "repeat-2-3",
+   "kind": "glb",
+   "maps": [
+    "color"
+   ],
+   "repeat": [
+    2,
+    3
+   ],
+   "expect": {
+    "transform": {
+     "scale": [
+      2,
+      3
+     ]
+    }
+   }
+  },
+  {
+   "id": "rotation-90",
+   "kind": "glb",
+   "maps": [
+    "color"
+   ],
+   "rotation": 90,
+   "expect": {
+    "transform": {
+     "rotation": 1.5707963267948966
+    }
+   }
+  },
+  {
+   "id": "normalize-true",
+   "kind": "uv",
+   "face": "plane",
+   "normal": [
+    0,
+    -1,
+    0
+   ],
+   "normalize": true,
+   "repeat": null,
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     500,
+     0,
+     0
+    ],
+    [
+     500,
+     0,
+     200
+    ],
+    [
+     0,
+     0,
+     200
+    ]
+   ],
+   "expect": [
+    [
+     0,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     1,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "normalize-false",
+   "kind": "uv",
+   "face": "plane",
+   "normal": [
+    0,
+    -1,
+    0
+   ],
+   "normalize": false,
+   "repeat": [
+    2,
+    3
+   ],
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     500,
+     0,
+     0
+    ],
+    [
+     500,
+     0,
+     200
+    ],
+    [
+     0,
+     0,
+     200
+    ]
+   ],
+   "expect": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     -0.6
+    ],
+    [
+     0,
+     -0.6
+    ]
+   ]
+  },
+  {
+   "id": "wall-top-edge-up",
+   "kind": "uv",
+   "face": "plane",
+   "normal": [
+    0,
+    -1,
+    0
+   ],
+   "normalize": false,
+   "repeat": null,
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     500,
+     0,
+     0
+    ],
+    [
+     500,
+     0,
+     200
+    ],
+    [
+     0,
+     0,
+     200
+    ]
+   ],
+   "expect": [
+    [
+     0,
+     0
+    ],
+    [
+     0.5,
+     0
+    ],
+    [
+     0.5,
+     -0.2
+    ],
+    [
+     0,
+     -0.2
+    ]
+   ],
+   "note": "the image's top edge (v smallest) is the wall's highest points (z=200); right is +X seen from -Y"
+  },
+  {
+   "id": "floor-top-edge-far",
+   "kind": "uv",
+   "face": "plane",
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "normalize": false,
+   "repeat": null,
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     500,
+     0,
+     0
+    ],
+    [
+     500,
+     300,
+     0
+    ],
+    [
+     0,
+     300,
+     0
+    ]
+   ],
+   "expect": [
+    [
+     0,
+     0
+    ],
+    [
+     0.5,
+     0
+    ],
+    [
+     0.5,
+     -0.3
+    ],
+    [
+     0,
+     -0.3
+    ]
+   ],
+   "note": "the image's top edge is the floor's far side (y=300)"
+  },
+  {
+   "id": "cylinder-seam",
+   "kind": "uv",
+   "face": "cylinder",
+   "normalize": false,
+   "repeat": null,
+   "uv": [
+    [
+     0,
+     0
+    ],
+    [
+     3.141592653589793,
+     0
+    ],
+    [
+     6.283185307179586,
+     0
+    ],
+    [
+     6.283185307179586,
+     100
+    ]
+   ],
+   "expect": [
+    [
+     0,
+     0
+    ],
+    [
+     0.5,
+     0
+    ],
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     -0.1
+    ]
+   ]
+  }
+ ]
 }
