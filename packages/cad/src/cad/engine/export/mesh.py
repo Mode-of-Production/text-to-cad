@@ -90,6 +90,24 @@ def _material(value: Any) -> dict[str, Any] | None:
     return dict(value) if value else None
 
 
+def _own_color(base: tuple, material: dict[str, Any]) -> tuple:
+    """``base`` -- a part's colour -- with a textured look's own colour where build123d's material setter wrote the
+    look's preview colour (its colour times its colour map's mean) there: a file draws the map by the colour
+    factor, so the preview counts the map twice. A colour set after the material is the model's and stays."""
+    if "color" not in (material.get("pbr") or {}).get("textures", {}):
+        return base
+    from cad.engine.colors import srgb_to_linear
+    from cad.engine.document import pbr_from_json
+
+    pbr = pbr_from_json(material["pbr"])
+    *rgb, alpha = pbr.interpolate_color()
+    if max(abs(a - srgb_to_linear(b)) for a, b in zip(base, rgb)) > 1e-4:
+        return base
+    values = pbr.values
+    return (*[round(srgb_to_linear(c), 6) for c in (values.color or (0.8, 0.8, 0.8))],
+            values.opacity if values.opacity is not None else 1.0)
+
+
 def look_of(color: Any, material: Any) -> tuple:
     """A hashable look: the base colour (RGBA) and the material -- its structure's JSON but its
     colour, as ``(key, value)`` pairs, lists as tuples (``dict(held)`` reads it) -- or None."""
@@ -109,7 +127,7 @@ def groups(mesh: Any, prototype: dict[str, Any], color: Any = None) -> list[tupl
     base = color if color is not None else prototype.get("color")
     material = _material(prototype.get("material"))
     if material is not None and color is None:
-        base = base if base is not None else DEFAULT_COLOR
+        base = _own_color(base if base is not None else DEFAULT_COLOR, material)
     face_colors = prototype.get("faceColors") or {}
     face_materials = prototype.get("faceMaterials") or {}
     own = look_of(base, material)

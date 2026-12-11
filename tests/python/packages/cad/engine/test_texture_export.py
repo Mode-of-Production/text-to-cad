@@ -146,6 +146,28 @@ class TextureExportTest(unittest.TestCase):
         self.assertNotIn("TEXCOORD_0", gltf["meshes"][0]["primitives"][0]["attributes"])
         self.assertNotIn("baseColorTexture", gltf["materials"][0]["pbrMetallicRoughness"])
 
+    def _factor(self, tint, maps, after=None):
+        pbr = PbrProperties.create("Tint", color=tint, metalness=0.0, roughness=0.5)
+        for name in maps:
+            setattr(pbr.maps, name, _png(name))
+        shape = bd.Box(20, 10, 4)
+        shape.material = FinishedMaterial(metals.aluminum().material, pbr=pbr)
+        if after is not None:
+            shape.color = after
+        gltf, _ = self.export(shape)
+        return gltf["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"]
+
+    def test_a_textured_part_s_color_factor_is_the_look_s_color_not_its_preview_mean(self):
+        want = self._factor("#c04020", [])
+        self.assertAlmostEqual(want[0], 0.527, places=3, msg="untextured: the look's color, as before")
+        for found, expected in zip(self._factor("#c04020", ["color"]), want):
+            self.assertAlmostEqual(found, expected, places=3)
+
+    def test_a_color_set_after_the_material_still_wins_on_a_textured_part(self):
+        found = self._factor("#c04020", ["color"], after="#ffffff")
+        for channel in found[:3]:
+            self.assertAlmostEqual(channel, 1.0, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()
