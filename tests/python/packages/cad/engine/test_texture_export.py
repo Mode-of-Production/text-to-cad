@@ -147,7 +147,7 @@ class TextureExportTest(unittest.TestCase):
         self.assertNotIn("baseColorTexture", gltf["materials"][0]["pbrMetallicRoughness"])
 
     def _factor(self, tint, maps, after=None):
-        pbr = PbrProperties.create("Tint", color=tint, metalness=0.0, roughness=0.5)
+        pbr = PbrProperties.create("Tint", **({"color": tint} if tint else {}), metalness=0.0, roughness=0.5)
         for name in maps:
             setattr(pbr.maps, name, _png(name))
         shape = bd.Box(20, 10, 4)
@@ -162,6 +162,10 @@ class TextureExportTest(unittest.TestCase):
         self.assertAlmostEqual(want[0], 0.527, places=3, msg="untextured: the look's color, as before")
         for found, expected in zip(self._factor("#c04020", ["color"]), want):
             self.assertAlmostEqual(found, expected, places=3)
+
+    def test_a_color_map_with_no_color_tint_has_a_white_factor(self):
+        for found in self._factor(None, ["color"])[:3]:
+            self.assertAlmostEqual(found, 1.0, places=4, msg="no tint is the identity, not the preview's 0.8 gray")
 
     def test_a_color_set_after_the_material_still_wins_on_a_textured_part(self):
         found = self._factor("#c04020", ["color"], after="#ffffff")

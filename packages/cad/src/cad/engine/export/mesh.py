@@ -104,7 +104,7 @@ def _own_color(base: tuple, material: dict[str, Any]) -> tuple:
     if max(abs(a - srgb_to_linear(b)) for a, b in zip(base, rgb)) > 1e-4:
         return base
     values = pbr.values
-    return (*[round(srgb_to_linear(c), 6) for c in (values.color or (0.8, 0.8, 0.8))],
+    return (*[round(srgb_to_linear(c), 6) for c in (values.color or (1.0, 1.0, 1.0))],
             values.opacity if values.opacity is not None else 1.0)
 
 
