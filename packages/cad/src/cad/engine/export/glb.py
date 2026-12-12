@@ -113,6 +113,8 @@ def rendered(view: Any) -> Any:
     def embed(doc: dict) -> int:
         """A material's own glTF (``PbrProperties.to_gltf``): its images (into the file's binary chunk), samplers
         and textures added after the file's; returns the textures' offset, which its texture infos add."""
+        if "images" not in doc:  # only maps glTF has no place for (displacement)
+            return 0
         for image in doc["images"]:
             data = base64.b64decode(image["uri"].split(",", 1)[1])
             while len(blob) % 4:
@@ -278,7 +280,7 @@ def _material(rgba: tuple, given: dict[str, Any] | None, thickness: float, embed
     entry.setdefault("extras", {})["cad"] = {"material": given["material"]["name"]}
     alpha = _alpha(rgba, pbr.values)
     entry["pbrMetallicRoughness"]["baseColorFactor"] = [*rgba[:3], alpha]
-    entry["alphaMode"] = "BLEND" if alpha < 1.0 else "OPAQUE"
+    entry["alphaMode"] = "BLEND" if alpha < 1.0 else "MASK" if entry["alphaMode"] == "MASK" else "OPAQUE"  # a cut-out stays one
     if pbr.values.transmission:
         volume = entry.setdefault("extensions", {}).setdefault("KHR_materials_volume", {})
         volume.setdefault("thicknessFactor", thickness)  # a thickness the look gives stays

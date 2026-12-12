@@ -172,6 +172,18 @@ class TextureExportTest(unittest.TestCase):
         for channel in found[:3]:
             self.assertAlmostEqual(channel, 1.0, places=4)
 
+    def test_a_cut_out_look_stays_a_cut_out(self):
+        pbr = PbrProperties.create("Cut", color="#ffffff", alpha_test=0.4)
+        pbr.maps.color = _png("color")
+        shape = bd.Box(20, 10, 4)
+        shape.material = FinishedMaterial(metals.aluminum().material, pbr=pbr)
+        entry = self.export(shape)[0]["materials"][0]
+        self.assertEqual((entry["alphaMode"], entry["alphaCutoff"]), ("MASK", 0.4))
+
+    def test_a_map_gltf_has_no_place_for_is_left_out(self):
+        gltf, _ = self.export(self.box(maps=["displacement"]))
+        self.assertFalse(gltf.get("images"))
+
 
 if __name__ == "__main__":
     unittest.main()

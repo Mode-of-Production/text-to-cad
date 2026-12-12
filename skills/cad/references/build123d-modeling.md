@@ -124,10 +124,11 @@ bracket.material = materials.powder_coat("RAL7016", finish="satin")
 
 Prefer these to `bd_materials`' textured finishes (`bead_blast`, `brushed`, `zinc_plate`,
 `tin_plate`), which draw flat at roughness 1. Texture maps (every wood, cardboard and CFRP in the
-catalogue, a finish such as `processes.mjf()`) are kept in an xbf but not drawn: the viewer,
-snapshots and GLB and 3MF exports draw the part in its material's scalar look and name what
+catalogue, a finish such as `processes.mjf()`, and your own pictures on `pbr.maps`) are drawn in a GLB
+export. The viewer, snapshots and 3MF exports draw the part in its material's scalar look and name what
 they left out (`PART: Hardwood_ASH's color, normal and roughness maps not drawn: ...`; `cad xbf
-inspect` lists the parts under `textures`). Set the scalar values with `pbr.override(...)` when
+inspect` lists the parts under `textures`). Working examples of grain, cloth, print and light are in
+[techniques](techniques/README.md). Set the scalar values with `pbr.override(...)` when
 the look matters. What each file keeps of a material is in [formats](exports.md#formats).
 
 ## Placement and frame pitfalls
