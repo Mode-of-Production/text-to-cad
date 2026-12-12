@@ -107,23 +107,31 @@ def rendered(view: Any) -> Any:
     used: set[str] = set()
 
     images: list[dict] = []
+    image_at: dict[str, int] = {}  # image data URI -> its place in images
     textures: list[dict] = []
     samplers: list[dict] = []
 
     def embed(doc: dict) -> int:
         """A material's own glTF (``PbrProperties.to_gltf``): its images (into the file's binary chunk), samplers
         and textures added after the file's; returns the textures' offset, which its texture infos add."""
-        for image in doc["images"]:
-            data = base64.b64decode(image["uri"].split(",", 1)[1])
-            while len(blob) % 4:
-                blob.append(0)
-            views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data)})
-            blob.extend(data)
-            images.append({"bufferView": len(views) - 1, "mimeType": image["mimeType"], "name": image.get("name")})
-        offsets = len(textures), len(images) - len(doc["images"]), len(samplers)
+        if "images" not in doc:  # only maps glTF has no place for (displacement)
+            return 0
+        sources = []
+        for image in doc["images"]:  # an image that several materials hold is in the file once
+            found = image_at.get(image["uri"])
+            if found is None:
+                data = base64.b64decode(image["uri"].split(",", 1)[1])
+                while len(blob) % 4:
+                    blob.append(0)
+                views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data)})
+                blob.extend(data)
+                images.append({"bufferView": len(views) - 1, "mimeType": image["mimeType"], "name": image.get("name")})
+                found = image_at[image["uri"]] = len(images) - 1
+            sources.append(found)
+        offsets = len(textures), len(samplers)
         samplers.extend(doc["samplers"])
-        textures.extend({**texture, "sampler": texture["sampler"] + offsets[2],
-                         "source": texture["source"] + offsets[1]} for texture in doc["textures"])
+        textures.extend({**texture, "sampler": texture["sampler"] + offsets[1],
+                         "source": sources[texture["source"]]} for texture in doc["textures"])
         used.update(doc.get("extensionsUsed", []))
         return offsets[0]
 
@@ -278,7 +286,7 @@ def _material(rgba: tuple, given: dict[str, Any] | None, thickness: float, embed
     entry.setdefault("extras", {})["cad"] = {"material": given["material"]["name"]}
     alpha = _alpha(rgba, pbr.values)
     entry["pbrMetallicRoughness"]["baseColorFactor"] = [*rgba[:3], alpha]
-    entry["alphaMode"] = "BLEND" if alpha < 1.0 else "OPAQUE"
+    entry["alphaMode"] = "BLEND" if alpha < 1.0 else "MASK" if entry["alphaMode"] == "MASK" else "OPAQUE"  # a cut-out stays one
     if pbr.values.transmission:
         volume = entry.setdefault("extensions", {}).setdefault("KHR_materials_volume", {})
         volume.setdefault("thicknessFactor", thickness)  # a thickness the look gives stays

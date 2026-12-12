@@ -108,6 +108,14 @@ class TextureExportTest(unittest.TestCase):
         self.assertEqual(counts[0], counts[1])
         self.assertEqual(gltf["accessors"][primitive["attributes"]["TEXCOORD_0"]]["type"], "VEC2")
 
+    def test_an_image_two_materials_hold_is_in_the_file_once(self):
+        one, two = self.box(maps=["color"], repeat=(1, 1)), self.box(maps=["color", "normal"], repeat=(3, 3))
+        two.label = "second"
+        gltf, _ = self.export(bd.Compound(label="pair", children=[one, bd.Pos(50, 0, 0) * two]))
+        self.assertEqual((len(gltf["materials"]), len(gltf["images"])), (2, 2))
+        slots = [gltf["images"][gltf["textures"][m["pbrMetallicRoughness"]["baseColorTexture"]["index"]]["source"]] for m in gltf["materials"]]
+        self.assertEqual(slots[0], slots[1])
+
     def test_a_cylinder_s_uvs_turn_once_around(self):
         for normalize in (True, False):
             shape = bd.Cylinder(5, 12)
@@ -171,6 +179,18 @@ class TextureExportTest(unittest.TestCase):
         found = self._factor("#c04020", ["color"], after="#ffffff")
         for channel in found[:3]:
             self.assertAlmostEqual(channel, 1.0, places=4)
+
+    def test_a_cut_out_look_stays_a_cut_out(self):
+        pbr = PbrProperties.create("Cut", color="#ffffff", alpha_test=0.4)
+        pbr.maps.color = _png("color")
+        shape = bd.Box(20, 10, 4)
+        shape.material = FinishedMaterial(metals.aluminum().material, pbr=pbr)
+        entry = self.export(shape)[0]["materials"][0]
+        self.assertEqual((entry["alphaMode"], entry["alphaCutoff"]), ("MASK", 0.4))
+
+    def test_a_map_gltf_has_no_place_for_is_left_out(self):
+        gltf, _ = self.export(self.box(maps=["displacement"]))
+        self.assertFalse(gltf.get("images"))
 
 
 if __name__ == "__main__":
