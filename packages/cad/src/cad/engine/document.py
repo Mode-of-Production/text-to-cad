@@ -2181,9 +2181,19 @@ def _with_untextured(entry: dict[str, Any]) -> dict[str, Any]:
 
 
 def material_key(material: Any) -> str | None:
-    """A content key: FinishedMaterial and PbrProperties are mutable native objects."""
-    return None if material is None else json.dumps(material_json(material), sort_keys=True, separators=(",", ":"),
-                                                   allow_nan=False)
+    """A content key: FinishedMaterial and PbrProperties are mutable native objects.
+
+    Equal materials share one string: a key holds the embedded textures, and every part and painted
+    face keeps its key.
+    """
+    if material is None:
+        return None
+    key = json.dumps(material_json(material), sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return _KEYS.setdefault(key, key)
+
+
+# shortcut: one key per distinct material for the life of the process, bound it if a worker ever sees many
+_KEYS: dict[str, str] = {}
 
 
 def pbr_from_json(value: dict[str, Any]) -> Any:

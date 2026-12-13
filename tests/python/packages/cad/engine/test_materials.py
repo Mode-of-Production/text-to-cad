@@ -518,6 +518,12 @@ class MaterialsTest(unittest.TestCase):
         self.assertEqual(document.material_key(document.material_from_json(encoded)),
                          document.material_key(metals.aluminum()))
 
+    def test_equal_materials_share_one_key_string(self):
+        """A key holds the embedded textures: parts and painted faces must not each keep a copy."""
+        first, second = document.material_key(metals.aluminum()), document.material_key(metals.aluminum())
+        self.assertIs(first, second)
+        self.assertIsNot(first, document.material_key(metals.aluminum(process=machined())))
+
     def test_future_material_document_format_is_refused_and_current_format_reloads(self):
         from OCP.Standard import Standard_GUID
         from OCP.TCollection import TCollection_AsciiString
